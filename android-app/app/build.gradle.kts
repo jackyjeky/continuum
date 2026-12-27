@@ -30,6 +30,9 @@ android {
             storePassword = System.getenv("CONTINUUM_KEYSTORE_PASSWORD") ?: "continuum-opensource"
             keyAlias = System.getenv("CONTINUUM_KEY_ALIAS") ?: "continuum"
             keyPassword = System.getenv("CONTINUUM_KEY_PASSWORD") ?: "continuum-opensource"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
@@ -38,13 +41,13 @@ android {
         // Default: no SMS permissions, installs cleanly past Google Play Protect.
         create("standard") {
             dimension = "edition"
-            buildConfigField("boolean", "SMS_ENABLED", "false")
+            buildConfigField("boolean", "FULL_EDITION", "false")
         }
         // Advanced: SMS inbox & sender (install via ADB).
         create("full") {
             dimension = "edition"
             versionNameSuffix = "-fullsms"
-            buildConfigField("boolean", "SMS_ENABLED", "true")
+            buildConfigField("boolean", "FULL_EDITION", "true")
         }
     }
 

@@ -18,6 +18,7 @@ import com.continuum.android.media.LocalMediaHttpServer
 import com.continuum.android.media.MediaStoreService
 import com.continuum.android.network.ContinuumHttpClient
 import com.continuum.android.network.NsdDiscoveryManager
+import com.continuum.android.BuildConfig
 import com.continuum.android.protocol.AndroidCapabilities
 import com.continuum.android.protocol.ChatAttachment
 import com.continuum.android.protocol.ChatMessage
@@ -230,7 +231,7 @@ class ContinuumSessionController(private val appContext: Context) {
         return AndroidCapabilities(
             notifications = PermissionHelpers.isNotificationListenerEnabled(appContext),
             sms = PermissionHelpers.hasSmsPermissions(appContext),
-            screenMirror = true,
+            screenMirror = BuildConfig.FULL_EDITION,
             remoteTouch = PermissionHelpers.isAccessibilityEnabled(appContext),
             foregroundService = ContinuumForegroundService.isRunning || _preferences.value.persistentServiceEnabled
         )
@@ -730,6 +731,10 @@ class ContinuumSessionController(private val appContext: Context) {
 
             // Screen Mirror & Remote Touch (v1.2)
             "mirrorStart" -> {
+                if (!BuildConfig.FULL_EDITION) {
+                    onMirrorPermissionDenied("Screen mirroring is only available in Continuum-Android-FullSMS.apk.")
+                    return
+                }
                 val params = MirrorStartParams(
                     maxWidth = msg.maxWidth ?: 540,
                     fps = msg.fps ?: 15,

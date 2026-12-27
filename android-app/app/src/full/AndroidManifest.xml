@@ -1,15 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- "full" flavor only: SMS inbox/sender. Google Play Protect may flag sideloaded APKs that combine
+<!-- "full" flavor only: SMS, notification sync/reply, screen mirroring + accessibility touch control. Google Play Protect may flag sideloaded APKs that combine
      SMS permissions with notification-listener + accessibility services, so these are kept out of
      the default "standard" flavor. Install this APK via ADB (see README). -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
     <application>
+        <service
+            android:name="com.continuum.android.service.ContinuumForegroundService"
+            android:foregroundServiceType="dataSync|mediaProjection"
+            tools:replace="android:foregroundServiceType" />
+
+        <!-- Live Notification Sync & Inline RemoteInput Reply -->
+        <service
+            android:name="com.continuum.android.service.ContinuumNotificationListenerService"
+            android:exported="true"
+            android:label="Continuum Notification Sync"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Remote touch gestures & navigation during screen mirroring -->
+        <service
+            android:name="com.continuum.android.service.ContinuumAccessibilityService"
+            android:exported="true"
+            android:label="Continuum Touch Control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <receiver
             android:name="com.continuum.android.service.SmsBroadcastReceiver"
             android:exported="true"

@@ -20,7 +20,6 @@
     <!-- Android Phone Link Parity: 24/7 Foreground Service & Boot Restart -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -73,37 +72,12 @@
             </intent-filter>
         </activity>
 
-        <!-- 24/7 Persistent Foreground Service (Data Sync + MediaProjection Screen Mirror) -->
+        <!-- 24/7 Persistent Foreground Service (Data Sync) -->
         <service
             android:name=".service.ContinuumForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync|mediaProjection" />
-
-        <!-- Live Notification Sync & Inline RemoteInput Reply -->
-        <service
-            android:name=".service.ContinuumNotificationListenerService"
-            android:exported="true"
-            android:label="Continuum Notification Sync"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
-        <!-- Remote Touch Gestures & Navigation Actions during Screen Mirroring -->
-        <service
-            android:name=".service.ContinuumAccessibilityService"
-            android:exported="true"
-            android:label="Continuum Touch Control"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
+            android:foregroundServiceType="dataSync" />
 
         <!-- Restart Persistent Foreground Service after Reboot -->
         <receiver

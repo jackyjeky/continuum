@@ -313,66 +313,67 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                         ServiceStatusRow(
                             icon = Icons.Rounded.PowerSettingsNew,
                             title = "24/7 Background Service",
-                            subtitle = if (prefs.persistentServiceEnabled) "Active — keeps alerts, SMS & photos live" else "Off — runs only while open",
+                            subtitle = if (prefs.persistentServiceEnabled) "Active — keeps photos, transfers & chat live" else "Off — runs only while open",
                             ready = prefs.persistentServiceEnabled,
                             actionLabel = if (prefs.persistentServiceEnabled) "Disable" else "Enable",
                             onAction = { viewModel.setPersistentService(!prefs.persistentServiceEnabled) }
                         )
-                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
-                        ServiceStatusRow(
-                            icon = Icons.Rounded.NotificationsActive,
-                            title = "Notification Sync & Reply",
-                            subtitle = if (caps.notifications) "Streaming alerts & RemoteInput replies" else "Grant Notification Access",
-                            ready = caps.notifications,
-                            actionLabel = if (caps.notifications) "Manage" else "Enable",
-                            onAction = { PermissionHelpers.openNotificationListenerSettings(context) }
-                        )
-                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
-                        if (BuildConfig.SMS_ENABLED) {
+                        // Restricted services (notifications, SMS, mirroring, touch) ship in the FullSMS build only.
+                        if (BuildConfig.FULL_EDITION) {
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
                             ServiceStatusRow(
-                                icon = Icons.Rounded.Sms,
-                                title = "SMS Inbox & Sender",
-                                subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
-                                ready = caps.sms,
-                                actionLabel = if (caps.sms) "Sync" else "Allow",
-                                onAction = {
-                                    if (caps.sms) {
-                                        viewModel.syncSmsThreads()
-                                        viewModel.showBanner("SMS threads synced")
-                                    } else {
-                                        smsPermLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.READ_SMS,
-                                                Manifest.permission.SEND_SMS,
-                                                Manifest.permission.RECEIVE_SMS,
-                                                Manifest.permission.READ_CONTACTS
+                                icon = Icons.Rounded.NotificationsActive,
+                                title = "Notification Sync & Reply",
+                                subtitle = if (caps.notifications) "Streaming alerts & RemoteInput replies" else "Grant Notification Access",
+                                ready = caps.notifications,
+                                actionLabel = if (caps.notifications) "Manage" else "Enable",
+                                onAction = { PermissionHelpers.openNotificationListenerSettings(context) }
+                            )
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                                ServiceStatusRow(
+                                    icon = Icons.Rounded.Sms,
+                                    title = "SMS Inbox & Sender",
+                                    subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
+                                    ready = caps.sms,
+                                    actionLabel = if (caps.sms) "Sync" else "Allow",
+                                    onAction = {
+                                        if (caps.sms) {
+                                            viewModel.syncSmsThreads()
+                                            viewModel.showBanner("SMS threads synced")
+                                        } else {
+                                            smsPermLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.READ_SMS,
+                                                    Manifest.permission.SEND_SMS,
+                                                    Manifest.permission.RECEIVE_SMS,
+                                                    Manifest.permission.READ_CONTACTS
+                                                )
                                             )
-                                        )
+                                        }
                                     }
+                                )
+                                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                            ServiceStatusRow(
+                                icon = Icons.AutoMirrored.Rounded.ScreenShare,
+                                title = "Screen Mirroring",
+                                subtitle = if (mirrorState.active) "Streaming ${mirrorState.width}×${mirrorState.height} live" else "Share screen over LAN via MediaProjection",
+                                ready = mirrorState.active,
+                                actionLabel = if (mirrorState.active) "Stop" else "Start",
+                                onAction = {
+                                    if (mirrorState.active) viewModel.stopMirror()
+                                    else viewModel.requestStartMirror()
                                 }
                             )
                             HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                            ServiceStatusRow(
+                                icon = Icons.Rounded.AccessibilityNew,
+                                title = "Remote Touch Control",
+                                subtitle = if (caps.remoteTouch) "Accessibility gestures & typing ready" else "Enable Continuum Touch Control",
+                                ready = caps.remoteTouch,
+                                actionLabel = if (caps.remoteTouch) "Manage" else "Enable",
+                                onAction = { PermissionHelpers.openAccessibilitySettings(context) }
+                            )
                         }
-                        ServiceStatusRow(
-                            icon = Icons.AutoMirrored.Rounded.ScreenShare,
-                            title = "Screen Mirroring",
-                            subtitle = if (mirrorState.active) "Streaming ${mirrorState.width}×${mirrorState.height} live" else "Share screen over LAN via MediaProjection",
-                            ready = mirrorState.active,
-                            actionLabel = if (mirrorState.active) "Stop" else "Start",
-                            onAction = {
-                                if (mirrorState.active) viewModel.stopMirror()
-                                else viewModel.requestStartMirror()
-                            }
-                        )
-                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
-                        ServiceStatusRow(
-                            icon = Icons.Rounded.AccessibilityNew,
-                            title = "Remote Touch Control",
-                            subtitle = if (caps.remoteTouch) "Accessibility gestures & typing ready" else "Enable Continuum Touch Control",
-                            ready = caps.remoteTouch,
-                            actionLabel = if (caps.remoteTouch) "Manage" else "Enable",
-                            onAction = { PermissionHelpers.openAccessibilitySettings(context) }
-                        )
                     }
                 }
             }

@@ -54,7 +54,7 @@ Download the artifacts from **[Releases → Latest](https://github.com/jackyjeky
 | Platform | Artifact | Requirements |
 | :--- | :--- | :--- |
 | **Windows** | `Continuum-Windows-x64.exe` *(NSIS)* or `Continuum-Windows-x64.msi` | Windows 10/11 (x64), WebView2 Runtime |
-| **Android** | `Continuum-Android.apk` *(standard, Play-Protect-friendly)* · `Continuum-Android-FullSMS.apk` *(adds SMS, via ADB)* | Android 8.0+ (API 26–35) |
+| **Android** | `Continuum-Android.apk` *(standard: photos, files, chat, clipboard, trackpad — no restricted permissions)* · `Continuum-Android-FullSMS.apk` *(adds SMS, notification sync/reply, screen mirroring + touch control — install via ADB)* | Android 8.0+ (API 26–35) |
 | **iOS** | `Continuum-iOS-unsigned.ipa` | iOS 16+ via SideStore, AltStore, or Sideloadly |
 
 **Verify downloads:**
@@ -78,7 +78,7 @@ Get-FileHash .\Continuum-Windows-x64.exe -Algorithm SHA256
 3. Open **Connect → Phone Link Services** and enable the capabilities you want:
    - **24/7 Background Service:** keeps the Wi-Fi link active after closing the app. Set Battery usage to **Unrestricted** in **Settings**.
    - **Notification Sync & Reply:** grant *Notification Access* to stream alerts and reply inline via `RemoteInput` (WhatsApp, Instagram, Telegram, etc.).
-   - **SMS Inbox & Sender** *(FullSMS build only)*: Google Play Protect can block sideloaded apps that combine SMS permissions with notification/accessibility services, so the standard APK omits them (notification replies still work). To get SMS, run `adb install Continuum-Android-FullSMS.apk` and grant *SMS* (and optional *Contacts*).
+   - **SMS Inbox & Sender** *(FullSMS build only)*: Google Play Protect can block sideloaded apps that combine SMS permissions with notification/accessibility services, so the standard APK omits SMS, `NotificationListenerService`, and `AccessibilityService`. To get SMS, run `adb install Continuum-Android-FullSMS.apk` and grant *SMS* (and optional *Contacts*).
    - **Screen Mirroring & Remote Touch Control:** tap **Start** to approve `MediaProjection`, and enable *Continuum Touch Control* in Android **Accessibility** settings for clicks, swipes, navigation buttons, and typing.
    - **MediaStore Photo Bridge:** allow *Photos & Videos* so Windows **Photos** can browse Android albums directly over LAN.
 
