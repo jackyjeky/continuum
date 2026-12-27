@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.Inet4Address
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -22,7 +23,7 @@ class NsdDiscoveryManager(context: Context) {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val callbackExecutor = Executors.newSingleThreadExecutor()
-    private val activeCallbacks = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
+    private val activeCallbacks = ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
 
     private val _discoveredPCs = MutableStateFlow<List<DiscoveredPC>>(emptyList())
     val discoveredPCs: StateFlow<List<DiscoveredPC>> = _discoveredPCs.asStateFlow()
@@ -32,6 +33,8 @@ class NsdDiscoveryManager(context: Context) {
 
     fun start() {
         stop()
+        // Drop stale entries from previous Wi-Fi networks before scanning again.
+        _discoveredPCs.value = emptyList()
         try {
             multicastLock = wifiManager.createMulticastLock("continuum_mdns").apply {
                 setReferenceCounted(false)

@@ -228,7 +228,8 @@ data class AndroidCapabilities(
     val sms: Boolean = false,
     val screenMirror: Boolean = false,
     val remoteTouch: Boolean = false,
-    val foregroundService: Boolean = false
+    val foregroundService: Boolean = false,
+    val edition: String? = null
 )
 
 @Serializable
@@ -460,6 +461,24 @@ data class WsMessage(
         )
 
         fun openUrl(url: String) = WsMessage(type = "openUrl", url = url)
+        fun transferProgress(
+            transferId: String,
+            direction: String,
+            bytesTransferred: Long,
+            totalBytes: Long,
+            speedBytesPerSec: Double,
+            status: String,
+            error: String? = null
+        ) = WsMessage(
+            type = "transferProgress",
+            transferId = transferId,
+            direction = direction,
+            bytesTransferred = bytesTransferred,
+            totalBytes = totalBytes,
+            speedBytesPerSec = speedBytesPerSec,
+            status = status,
+            error = error
+        )
         fun mouseMove(dx: Double, dy: Double) = WsMessage(type = "remoteMouseMove", dx = dx, dy = dy)
         fun mouseClick(button: String, action: String) =
             WsMessage(type = "remoteMouseClick", button = button, action = action)

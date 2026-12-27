@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,8 +40,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.continuum.android.protocol.ContinuumFormat
@@ -126,7 +130,7 @@ fun TransfersScreen(viewModel: ContinuumViewModel) {
                 }
             }
         } else {
-            items(transfers, key = { it.id }) { item ->
+            items(transfers, key = { it.id }, contentType = { "transfer" }) { item ->
                 TransferRowCard(item)
             }
         }
@@ -171,7 +175,7 @@ private fun TransferRowCard(item: TransferItem) {
                 }
                 when (item.status) {
                     TransferStatus.COMPLETED -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.systemGreen, modifier = Modifier.size(20.dp))
-                    TransferStatus.FAILED -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = c.systemRed, modifier = Modifier.size(20.dp))
+                    TransferStatus.FAILED, TransferStatus.CANCELLED -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = c.systemRed, modifier = Modifier.size(20.dp))
                     else -> Icon(
                         if (item.direction == TransferDirection.UPLOAD) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
                         contentDescription = null,
@@ -181,7 +185,7 @@ private fun TransferRowCard(item: TransferItem) {
                 }
             }
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     item.fileName,
                     style = MaterialTheme.typography.titleMedium,
@@ -190,15 +194,37 @@ private fun TransferRowCard(item: TransferItem) {
                     overflow = TextOverflow.Ellipsis
                 )
                 val metric = when (item.status) {
+                    TransferStatus.QUEUED -> "${ContinuumFormat.bytes(item.totalBytes)} · Waiting"
                     TransferStatus.COMPLETED -> "${ContinuumFormat.bytes(item.totalBytes)} · Done"
-                    TransferStatus.FAILED -> item.error ?: "Transfer failed"
-                    else -> "${ContinuumFormat.bytes(item.bytesTransferred)} / ${ContinuumFormat.bytes(item.totalBytes)} · ${ContinuumFormat.speed(item.speedBytesPerSec)}"
+                    TransferStatus.FAILED -> if (item.error.isNullOrBlank()) "Failed" else "Failed: ${item.error}"
+                    TransferStatus.CANCELLED -> "Cancelled"
+                    TransferStatus.IN_PROGRESS -> "${ContinuumFormat.bytes(item.bytesTransferred)} / ${ContinuumFormat.bytes(item.totalBytes)} · ${ContinuumFormat.speed(item.speedBytesPerSec)}"
                 }
                 Text(
                     metric,
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                    color = if (item.status == TransferStatus.FAILED) c.systemRed else c.secondaryText
+                    color = if (item.status == TransferStatus.FAILED || item.status == TransferStatus.CANCELLED) c.systemRed else c.secondaryText
                 )
+                if (item.status == TransferStatus.IN_PROGRESS || item.status == TransferStatus.QUEUED) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(ringColor.copy(alpha = 0.16f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .graphicsLayer {
+                                    scaleX = item.progress.coerceIn(0f, 1f)
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
+                                .background(ringColor)
+                        )
+                    }
+                }
             }
         }
     }

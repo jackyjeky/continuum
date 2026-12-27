@@ -11,14 +11,41 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 
+import com.continuum.android.BuildConfig
+
 object PermissionHelpers {
+    fun hasPostNotificationsPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun openAppNotificationSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     fun isNotificationListenerEnabled(context: Context): Boolean {
+        if (!BuildConfig.FULL_EDITION) return false
         val cn = ComponentName(context, ContinuumNotificationListenerService::class.java).flattenToString()
         val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
         return flat.split(":").any { it.equals(cn, ignoreCase = true) || it.contains(context.packageName) && it.contains("ContinuumNotificationListenerService") }
     }
 
     fun isAccessibilityEnabled(context: Context): Boolean {
+        if (!BuildConfig.FULL_EDITION) return false
         if (ContinuumAccessibilityService.instance != null) return true
         val cn = ComponentName(context, ContinuumAccessibilityService::class.java).flattenToString()
         val flat = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
@@ -26,11 +53,13 @@ object PermissionHelpers {
     }
 
     fun hasSmsPermissions(context: Context): Boolean {
+        if (!BuildConfig.FULL_EDITION) return false
         return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
     }
 
     fun hasContactsPermission(context: Context): Boolean {
+        if (!BuildConfig.FULL_EDITION) return false
         return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     }
 

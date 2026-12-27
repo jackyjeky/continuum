@@ -22,24 +22,28 @@ import com.continuum.android.protocol.UploadInitRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class ContinuumHttpClient {
+class ContinuumHttpClient(
     val okHttp: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
-
+) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val binMedia = "application/octet-stream".toMediaType()
 
@@ -89,64 +93,133 @@ class ContinuumHttpClient {
         pc: PairedPC,
         transferId: String = UUID.randomUUID().toString(),
         onProgress: (Long, Long, Double) -> Unit = { _, _, _ -> }
-    ): UploadCompleteResponse = withContext(Dispatchers.IO) {
+    ): UploadCompleteResponse {
         val (fileName, fileSize, mimeType) = queryUriMeta(context, uri)
-        if (fileSize in 0..ContinuumProtocol.CHUNK_SIZE_BYTES.toLong()) {
-            uploadSingleShot(context, uri, fileName, fileSize, mimeType, transferId, pc, onProgress)
+        return uploadStream(
+            baseUrl = pc.baseUrl,
+            token = pc.token,
+            fileName = fileName,
+            declaredSize = fileSize,
+            mimeType = mimeType,
+            transferId = transferId,
+            openStream = {
+                context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Cannot read selected file.")
+            },
+            onProgress = onProgress
+        )
+    }
+
+    /**
+     * Streams an upload using single-shot (`<= 4 MiB`, including `0 B`) or 4 MiB chunked protocol
+     * (`> 4 MiB`) with incremental SHA-256 and zero full-file RAM buffering.
+     */
+    suspend fun uploadStream(
+        baseUrl: String,
+        token: String,
+        fileName: String,
+        declaredSize: Long,
+        mimeType: String,
+        transferId: String = UUID.randomUUID().toString(),
+        openStream: () -> InputStream,
+        onProgress: (Long, Long, Double) -> Unit = { _, _, _ -> }
+    ): UploadCompleteResponse = withContext(Dispatchers.IO) {
+        val resolvedSize = if (declaredSize > 0L) declaredSize else computeSize(openStream)
+        val plan = TransferChunking.planUpload(resolvedSize)
+        if (!plan.useChunked) {
+            uploadSingleShotStream(
+                baseUrl = baseUrl,
+                token = token,
+                fileName = fileName,
+                fileSize = resolvedSize,
+                mimeType = mimeType,
+                transferId = transferId,
+                openStream = openStream,
+                onProgress = onProgress
+            )
         } else {
-            uploadChunked(context, uri, fileName, fileSize, mimeType, transferId, pc, onProgress)
+            uploadChunkedStream(
+                baseUrl = baseUrl,
+                token = token,
+                fileName = fileName,
+                actualSize = resolvedSize,
+                mimeType = mimeType,
+                transferId = transferId,
+                chunkSize = plan.chunkSizeBytes,
+                totalChunks = plan.totalChunks,
+                openStream = openStream,
+                onProgress = onProgress
+            )
         }
     }
 
-    private fun uploadSingleShot(
-        context: Context,
-        uri: Uri,
+    private fun uploadSingleShotStream(
+        baseUrl: String,
+        token: String,
         fileName: String,
         fileSize: Long,
         mimeType: String,
         transferId: String,
-        pc: PairedPC,
+        openStream: () -> InputStream,
         onProgress: (Long, Long, Double) -> Unit
     ): UploadCompleteResponse {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Cannot read selected file.")
         val encodedName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+        val started = System.nanoTime()
+        var uploaded = 0L
+
+        val requestBody = object : RequestBody() {
+            override fun contentType(): MediaType = binMedia
+            override fun contentLength(): Long = fileSize.coerceAtLeast(0L)
+            override fun isOneShot(): Boolean = true
+
+            override fun writeTo(sink: BufferedSink) {
+                val buf = ByteArray(64 * 1024)
+                openStream().use { stream ->
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        sink.write(buf, 0, read)
+                        uploaded += read
+                        val secs = ((System.nanoTime() - started) / 1_000_000_000.0).coerceAtLeast(0.001)
+                        onProgress(uploaded, fileSize.coerceAtLeast(uploaded), uploaded / secs)
+                    }
+                }
+            }
+        }
+
         val req = Request.Builder()
-            .url("${pc.baseUrl}/api/v1/transfers/upload")
-            .header("Authorization", "Bearer ${pc.token}")
+            .url("$baseUrl/api/v1/transfers/upload")
+            .header("Authorization", "Bearer $token")
             .header("X-Transfer-Id", transferId)
             .header("X-File-Name", encodedName)
-            .header("X-File-Size", bytes.size.toString())
+            .header("X-File-Size", fileSize.coerceAtLeast(0L).toString())
             .header("X-Mime-Type", mimeType)
-            .post(bytes.toRequestBody(binMedia))
+            .post(requestBody)
             .build()
 
-        val started = System.nanoTime()
         okHttp.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IllegalStateException(extractError(resp.code, raw))
             val secs = ((System.nanoTime() - started) / 1_000_000_000.0).coerceAtLeast(0.001)
-            val actual = bytes.size.toLong()
+            val actual = uploaded.coerceAtLeast(fileSize.coerceAtLeast(0L))
             onProgress(actual, actual, actual / secs)
             return ContinuumProtocol.json.decodeFromString(raw)
         }
     }
 
-    private fun uploadChunked(
-        context: Context,
-        uri: Uri,
+    private fun uploadChunkedStream(
+        baseUrl: String,
+        token: String,
         fileName: String,
-        declaredSize: Long,
+        actualSize: Long,
         mimeType: String,
         transferId: String,
-        pc: PairedPC,
+        chunkSize: Int,
+        totalChunks: Int,
+        openStream: () -> InputStream,
         onProgress: (Long, Long, Double) -> Unit
     ): UploadCompleteResponse {
-        val chunkSize = ContinuumProtocol.CHUNK_SIZE_BYTES
-        val actualSize = if (declaredSize > 0) declaredSize else computeSize(context, uri)
-        val sha256 = computeSha256(context, uri)
-        val totalChunks = ((actualSize + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
-
+        // Defer SHA-256 to incremental calculation while streaming chunks (avoids double-reading huge files).
         val initBody = ContinuumProtocol.json.encodeToString(
             UploadInitRequest(
                 transferId = transferId,
@@ -154,12 +227,12 @@ class ContinuumHttpClient {
                 mimeType = mimeType,
                 sizeBytes = actualSize,
                 totalChunks = totalChunks,
-                sha256 = sha256
+                sha256 = null
             )
         )
         val initReq = Request.Builder()
-            .url("${pc.baseUrl}/api/v1/transfers/upload/init")
-            .header("Authorization", "Bearer ${pc.token}")
+            .url("$baseUrl/api/v1/transfers/upload/init")
+            .header("Authorization", "Bearer $token")
             .post(initBody.toRequestBody(jsonMedia))
             .build()
         okHttp.newCall(initReq).execute().use { resp ->
@@ -168,47 +241,81 @@ class ContinuumHttpClient {
             }
         }
 
+        val digest = MessageDigest.getInstance("SHA-256")
         val started = System.nanoTime()
         var uploaded = 0L
-        val buffer = ByteArray(chunkSize)
 
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openStream().use { stream ->
             var chunkIndex = 0
             while (chunkIndex < totalChunks) {
-                var filled = 0
-                while (filled < chunkSize) {
-                    val read = stream.read(buffer, filled, chunkSize - filled)
-                    if (read <= 0) break
-                    filled += read
+                val remaining = (actualSize - uploaded).coerceAtLeast(0L)
+                if (remaining <= 0L) break
+                val expectedLen = minOf(chunkSize.toLong(), remaining)
+                var chunkUploaded = 0L
+
+                val chunkBody = object : RequestBody() {
+                    override fun contentType(): MediaType = binMedia
+                    override fun contentLength(): Long = expectedLen
+                    override fun isOneShot(): Boolean = true
+
+                    override fun writeTo(sink: BufferedSink) {
+                        val buf = ByteArray(64 * 1024)
+                        while (chunkUploaded < expectedLen) {
+                            val toRead = minOf(buf.size.toLong(), expectedLen - chunkUploaded).toInt()
+                            val n = stream.read(buf, 0, toRead)
+                            if (n <= 0) {
+                                throw java.io.IOException("Unexpected end of stream at byte ${uploaded + chunkUploaded} of $actualSize")
+                            }
+                            sink.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            chunkUploaded += n
+                            val totalNow = uploaded + chunkUploaded
+                            val secs = ((System.nanoTime() - started) / 1_000_000_000.0).coerceAtLeast(0.001)
+                            onProgress(totalNow, actualSize, totalNow / secs)
+                        }
+                    }
                 }
-                if (filled <= 0) break
+
                 val req = Request.Builder()
-                    .url("${pc.baseUrl}/api/v1/transfers/upload/$transferId/chunk/$chunkIndex")
-                    .header("Authorization", "Bearer ${pc.token}")
-                    .put(buffer.toRequestBody(binMedia, 0, filled))
+                    .url("$baseUrl/api/v1/transfers/upload/$transferId/chunk/$chunkIndex")
+                    .header("Authorization", "Bearer $token")
+                    .put(chunkBody)
                     .build()
                 okHttp.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IllegalStateException(extractError(resp.code, resp.body?.string().orEmpty()))
                     }
                 }
-                uploaded += filled
-                val secs = ((System.nanoTime() - started) / 1_000_000_000.0).coerceAtLeast(0.001)
-                onProgress(uploaded, actualSize, uploaded / secs)
+                uploaded += chunkUploaded
                 chunkIndex++
             }
-        } ?: throw IllegalStateException("Cannot open file stream.")
+        }
 
+        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
         val doneBody = ContinuumProtocol.json.encodeToString(UploadCompleteRequest(sha256 = sha256))
         val doneReq = Request.Builder()
-            .url("${pc.baseUrl}/api/v1/transfers/upload/$transferId/complete")
-            .header("Authorization", "Bearer ${pc.token}")
+            .url("$baseUrl/api/v1/transfers/upload/$transferId/complete")
+            .header("Authorization", "Bearer $token")
             .post(doneBody.toRequestBody(jsonMedia))
             .build()
         okHttp.newCall(doneReq).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IllegalStateException(extractError(resp.code, raw))
             return ContinuumProtocol.json.decodeFromString(raw)
+        }
+    }
+
+    suspend fun abortUpload(transferId: String, reason: String?, pc: PairedPC) = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = kotlinx.serialization.json.buildJsonObject {
+                put("error", kotlinx.serialization.json.JsonPrimitive(reason?.take(240).orEmpty()))
+            }.toString()
+            val req = Request.Builder()
+                .url("${pc.baseUrl}/api/v1/transfers/upload/$transferId/abort")
+                .header("Authorization", "Bearer ${pc.token}")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            okHttp.newCall(req).execute().use { /* best-effort */ }
         }
     }
 
@@ -243,22 +350,34 @@ class ContinuumHttpClient {
                 }
                 val itemUri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("Unable to create download entry.")
-                context.contentResolver.openOutputStream(itemUri)?.use { out ->
-                    copyWithProgress(bodyStream, out, total, started, onProgress)
+                try {
+                    val outStream = context.contentResolver.openOutputStream(itemUri)
+                        ?: throw IllegalStateException("Unable to open download output stream.")
+                    outStream.use { out ->
+                        copyWithProgress(bodyStream, out, total, started, onProgress)
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(itemUri, values, null, null)
+                    itemUri.toString()
+                } catch (t: Throwable) {
+                    runCatching { context.contentResolver.delete(itemUri, null, null) }
+                    throw t
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                context.contentResolver.update(itemUri, values, null, null)
-                itemUri.toString()
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Continuum")
                 dir.mkdirs()
                 val outFile = File(dir, fileName)
-                FileOutputStream(outFile).use { out ->
-                    copyWithProgress(bodyStream, out, total, started, onProgress)
+                try {
+                    FileOutputStream(outFile).use { out ->
+                        copyWithProgress(bodyStream, out, total, started, onProgress)
+                    }
+                    Uri.fromFile(outFile).toString()
+                } catch (t: Throwable) {
+                    runCatching { outFile.delete() }
+                    throw t
                 }
-                Uri.fromFile(outFile).toString()
             }
             savedUri
         }
@@ -377,10 +496,10 @@ class ContinuumHttpClient {
         return Triple(name, size, mime)
     }
 
-    private fun computeSize(context: Context, uri: Uri): Long {
+    private fun computeSize(openStream: () -> InputStream): Long {
         var total = 0L
         val buf = ByteArray(64 * 1024)
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openStream().use { stream ->
             while (true) {
                 val n = stream.read(buf)
                 if (n <= 0) break
@@ -388,19 +507,6 @@ class ContinuumHttpClient {
             }
         }
         return total
-    }
-
-    private fun computeSha256(context: Context, uri: Uri): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(64 * 1024)
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            while (true) {
-                val n = stream.read(buf)
-                if (n <= 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun extractError(code: Int, raw: String): String {

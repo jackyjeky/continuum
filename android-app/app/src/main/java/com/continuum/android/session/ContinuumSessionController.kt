@@ -23,6 +23,7 @@ import com.continuum.android.protocol.AndroidCapabilities
 import com.continuum.android.protocol.ChatAttachment
 import com.continuum.android.protocol.ChatMessage
 import com.continuum.android.protocol.ClipboardPayload
+import com.continuum.android.protocol.ContinuumFormat
 import com.continuum.android.protocol.ContinuumProtocol
 import com.continuum.android.protocol.DiscoveredPC
 import com.continuum.android.protocol.MirrorState
@@ -39,6 +40,7 @@ import com.continuum.android.protocol.WsMessage
 import com.continuum.android.service.ContinuumAccessibilityService
 import com.continuum.android.service.ContinuumForegroundService
 import com.continuum.android.service.ContinuumNotificationListenerService
+import com.continuum.android.service.LocalNotificationHelper
 import com.continuum.android.service.PermissionHelpers
 import com.continuum.android.service.ScreenMirrorManager
 import com.continuum.android.service.SmsRepository
@@ -53,6 +55,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.Request
@@ -185,6 +189,13 @@ class ContinuumSessionController(private val appContext: Context) {
     private val _isSendingChat = MutableStateFlow(false)
     val isSendingChat: StateFlow<Boolean> = _isSendingChat.asStateFlow()
 
+    private val progressThrottler = TransferProgressThrottler(100L)
+    private val wsProgressThrottler = TransferProgressThrottler(120L)
+    private val transferSemaphore = Semaphore(permits = 3)
+    private var lastIncomingClipboardText: String? = null
+    private var lastIncomingClipboardAtMs: Long = 0L
+
+    @Volatile
     private var webSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
@@ -201,6 +212,7 @@ class ContinuumSessionController(private val appContext: Context) {
             .ifBlank { "Android Device" }
 
     init {
+        LocalNotificationHelper.ensureChannels(appContext)
         scope.launch {
             deviceId = store.getOrCreateDeviceId()
             val initial = store.preferencesFlow.first()
@@ -224,6 +236,21 @@ class ContinuumSessionController(private val appContext: Context) {
                 _preferences.value = prefs
             }
         }
+        scope.launch {
+            discovery.discoveredPCs.collect { pcs ->
+                val paired = _preferences.value.pairedPC ?: return@collect
+                val match = pcs.firstOrNull { !it.pcId.isNullOrBlank() && it.pcId == paired.pcId } ?: return@collect
+                if (match.host != paired.host || match.port != paired.port) {
+                    val updated = paired.copy(host = match.host, port = match.port, pcName = match.name)
+                    store.savePairedPC(updated)
+                    _preferences.value = _preferences.value.copy(pairedPC = updated)
+                    if (shouldMaintainSocket) {
+                        reconnectAttempt = 0
+                        connectWebSocket()
+                    }
+                }
+            }
+        }
         discovery.start()
     }
 
@@ -233,7 +260,8 @@ class ContinuumSessionController(private val appContext: Context) {
             sms = PermissionHelpers.hasSmsPermissions(appContext),
             screenMirror = BuildConfig.FULL_EDITION,
             remoteTouch = PermissionHelpers.isAccessibilityEnabled(appContext),
-            foregroundService = ContinuumForegroundService.isRunning || _preferences.value.persistentServiceEnabled
+            foregroundService = ContinuumForegroundService.isRunning || _preferences.value.persistentServiceEnabled,
+            edition = if (BuildConfig.FULL_EDITION) "full" else "standard"
         )
     }
 
@@ -416,6 +444,7 @@ class ContinuumSessionController(private val appContext: Context) {
         val req = Request.Builder().url(pc.wsUrl).build()
         webSocket = httpClient.okHttp.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@ContinuumSessionController.webSocket !== webSocket) return
                 reconnectAttempt = 0
                 _connectionStatus.value = ConnectionStatus.CONNECTED
                 sendDeviceHello()
@@ -430,14 +459,17 @@ class ContinuumSessionController(private val appContext: Context) {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@ContinuumSessionController.webSocket !== webSocket) return
                 handleIncomingWsText(text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@ContinuumSessionController.webSocket !== webSocket) return
                 webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@ContinuumSessionController.webSocket !== webSocket) return
                 heartbeatJob?.cancel()
                 if (_preferences.value.pairedPC != null) {
                     _connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -446,6 +478,7 @@ class ContinuumSessionController(private val appContext: Context) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (this@ContinuumSessionController.webSocket !== webSocket) return
                 heartbeatJob?.cancel()
                 if (_preferences.value.pairedPC != null) {
                     _connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -459,8 +492,8 @@ class ContinuumSessionController(private val appContext: Context) {
         if (!shouldMaintainSocket || _preferences.value.pairedPC == null) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(5)
-            val delayMs = (1000L * (1 shl (reconnectAttempt - 1))).coerceAtMost(6000L)
+            reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
+            val delayMs = (1000L * (1 shl (reconnectAttempt - 1))).coerceAtMost(30_000L) + (0L..500L).random()
             delay(delayMs)
             if (isActive && _preferences.value.pairedPC != null) {
                 connectWebSocket()
@@ -655,6 +688,13 @@ class ContinuumSessionController(private val appContext: Context) {
                     downloadPath = dlPath,
                     isFolderArchive = msg.isFolderArchive ?: false
                 )
+                if (!isForeground) {
+                    LocalNotificationHelper.notifyIncomingTransferOffer(
+                        appContext,
+                        fileName,
+                        ContinuumFormat.bytes(offer.sizeBytes)
+                    )
+                }
                 if (_preferences.value.autoAcceptTransfers) acceptIncomingOffer(offer)
                 else _incomingOffer.value = offer
             }
@@ -665,7 +705,11 @@ class ContinuumSessionController(private val appContext: Context) {
                 if (chat.sender == "pc") {
                     sendWs(WsMessage.chatAck(chat.id))
                     if (_selectedTab.value != 1) _unreadChatCount.value += 1
-                    showBanner("${chat.senderName}: ${chat.text.ifBlank { chat.attachment?.fileName ?: "Attachment" }}")
+                    val preview = chat.text.ifBlank { chat.attachment?.fileName ?: "Sent an attachment" }
+                    showBanner("${chat.senderName}: $preview")
+                    if (!isForeground) {
+                        LocalNotificationHelper.notifyIncomingChat(appContext, chat.senderName, preview)
+                    }
                 }
             }
 
@@ -674,18 +718,38 @@ class ContinuumSessionController(private val appContext: Context) {
 
             // Notifications (v1.2)
             "notificationRequestSync" -> {
-                ContinuumNotificationListenerService.instance?.syncAllActiveNotifications()
+                if (!BuildConfig.FULL_EDITION) {
+                    sendWs(
+                        WsMessage.notificationReplyResult(
+                            msg.key ?: "sync",
+                            false,
+                            "Notification mirroring requires Continuum-Android-FullSMS.apk (installed via ADB)."
+                        )
+                    )
+                } else {
+                    ContinuumNotificationListenerService.instance?.syncAllActiveNotifications()
+                }
             }
 
             "notificationReply" -> {
                 val key = msg.key ?: return
                 val text = msg.replyText ?: return
-                val listener = ContinuumNotificationListenerService.instance
-                if (listener == null) {
-                    sendWs(WsMessage.notificationReplyResult(key, false, "Notification Access disabled on Android."))
+                if (!BuildConfig.FULL_EDITION) {
+                    sendWs(
+                        WsMessage.notificationReplyResult(
+                            key,
+                            false,
+                            "Notification mirroring requires Continuum-Android-FullSMS.apk (installed via ADB)."
+                        )
+                    )
                 } else {
-                    val (ok, err) = listener.replyToNotification(key, text)
-                    sendWs(WsMessage.notificationReplyResult(key, ok, err))
+                    val listener = ContinuumNotificationListenerService.instance
+                    if (listener == null) {
+                        sendWs(WsMessage.notificationReplyResult(key, false, "Notification Access disabled on Android."))
+                    } else {
+                        val (ok, err) = listener.replyToNotification(key, text)
+                        sendWs(WsMessage.notificationReplyResult(key, ok, err))
+                    }
                 }
             }
 
@@ -783,6 +847,8 @@ class ContinuumSessionController(private val appContext: Context) {
     }
 
     private fun applyLocalClipboardText(text: String) {
+        lastIncomingClipboardText = text
+        lastIncomingClipboardAtMs = System.currentTimeMillis()
         val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Continuum", text))
     }
@@ -852,45 +918,98 @@ class ContinuumSessionController(private val appContext: Context) {
             return
         }
         if (uris.isEmpty()) return
-        uris.forEach { uri ->
-            scope.launch {
-                val (name, size, mime) = httpClient.queryUriMeta(appContext, uri)
-                val txId = UUID.randomUUID().toString()
+
+        data class QueuedUpload(val txId: String, val uri: Uri, val name: String, val size: Long, val mime: String)
+
+        scope.launch {
+            val queued = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    val (name, size, mime) = httpClient.queryUriMeta(appContext, uri)
+                    QueuedUpload(UUID.randomUUID().toString(), uri, name, size.coerceAtLeast(0L), mime)
+                }
+            }
+            queued.forEach { item ->
+                progressThrottler.shouldEmit(item.txId, TransferStatus.QUEUED, 0L, item.size)
                 upsertTransfer(
                     TransferItem(
-                        id = txId,
-                        fileName = name,
-                        mimeType = mime,
+                        id = item.txId,
+                        fileName = item.name,
+                        mimeType = item.mime,
                         direction = TransferDirection.UPLOAD,
-                        totalBytes = size.coerceAtLeast(0L),
-                        status = TransferStatus.IN_PROGRESS
+                        totalBytes = item.size,
+                        status = TransferStatus.QUEUED
                     )
                 )
-                runCatching {
-                    httpClient.uploadUri(appContext, uri, pc, txId) { done, total, speed ->
-                        updateTransfer(txId) {
-                            it.copy(
-                                bytesTransferred = done,
-                                totalBytes = total.coerceAtLeast(it.totalBytes),
-                                speedBytesPerSec = speed,
-                                status = TransferStatus.IN_PROGRESS
-                            )
+            }
+
+            queued.forEach { item ->
+                scope.launch {
+                    transferSemaphore.withPermit {
+                        var lastDone = 0L
+                        var lastTotal = item.size
+                        if (progressThrottler.shouldEmit(item.txId, TransferStatus.IN_PROGRESS, 0L, lastTotal)) {
+                            updateTransfer(item.txId) { it.copy(status = TransferStatus.IN_PROGRESS) }
+                        }
+                        if (wsProgressThrottler.shouldEmit(item.txId, TransferStatus.IN_PROGRESS, 0L, lastTotal)) {
+                            sendWs(WsMessage.transferProgress(item.txId, "upload", 0L, lastTotal, 0.0, "inProgress"))
+                        }
+
+                        runCatching {
+                            httpClient.uploadUri(appContext, item.uri, pc, item.txId) { done, total, speed ->
+                                lastDone = done
+                                lastTotal = total.coerceAtLeast(lastTotal)
+                                if (progressThrottler.shouldEmit(item.txId, TransferStatus.IN_PROGRESS, done, lastTotal)) {
+                                    updateTransfer(item.txId) {
+                                        it.copy(
+                                            bytesTransferred = done,
+                                            totalBytes = lastTotal,
+                                            speedBytesPerSec = speed,
+                                            status = TransferStatus.IN_PROGRESS
+                                        )
+                                    }
+                                }
+                                if (wsProgressThrottler.shouldEmit(item.txId, TransferStatus.IN_PROGRESS, done, lastTotal)) {
+                                    sendWs(WsMessage.transferProgress(item.txId, "upload", done, lastTotal, speed, "inProgress"))
+                                }
+                            }
+                        }.onSuccess { resp ->
+                            val finalBytes = resp.sizeBytes.coerceAtLeast(lastTotal)
+                            progressThrottler.shouldEmit(item.txId, TransferStatus.COMPLETED, finalBytes, finalBytes)
+                            wsProgressThrottler.shouldEmit(item.txId, TransferStatus.COMPLETED, finalBytes, finalBytes)
+                            updateTransfer(item.txId) {
+                                it.copy(
+                                    bytesTransferred = resp.sizeBytes,
+                                    totalBytes = finalBytes,
+                                    speedBytesPerSec = 0.0,
+                                    status = TransferStatus.COMPLETED
+                                )
+                            }
+                            sendWs(WsMessage.transferProgress(item.txId, "upload", resp.sizeBytes, finalBytes, 0.0, "completed"))
+                            showBanner("Sent ${resp.savedFileName}")
+                            if (!isForeground) {
+                                LocalNotificationHelper.notifyTransferCompleted(appContext, resp.savedFileName)
+                            }
+                        }.onFailure { err ->
+                            val reason = err.message ?: "Upload failed"
+                            progressThrottler.shouldEmit(item.txId, TransferStatus.FAILED, lastDone, lastTotal)
+                            wsProgressThrottler.shouldEmit(item.txId, TransferStatus.FAILED, lastDone, lastTotal)
+                            updateTransfer(item.txId) {
+                                it.copy(
+                                    bytesTransferred = lastDone,
+                                    totalBytes = lastTotal,
+                                    speedBytesPerSec = 0.0,
+                                    status = TransferStatus.FAILED,
+                                    error = reason
+                                )
+                            }
+                            sendWs(WsMessage.transferProgress(item.txId, "upload", lastDone, lastTotal, 0.0, "failed", error = reason))
+                            httpClient.abortUpload(item.txId, reason, pc)
+                            showBanner("Upload failed: $reason", isError = true)
+                            if (!isForeground) {
+                                LocalNotificationHelper.notifyTransferFailed(appContext, item.name, reason)
+                            }
                         }
                     }
-                }.onSuccess { resp ->
-                    updateTransfer(txId) {
-                        it.copy(
-                            bytesTransferred = resp.sizeBytes,
-                            totalBytes = resp.sizeBytes.coerceAtLeast(it.totalBytes),
-                            status = TransferStatus.COMPLETED
-                        )
-                    }
-                    showBanner("Sent ${resp.savedFileName}")
-                }.onFailure { err ->
-                    updateTransfer(txId) {
-                        it.copy(status = TransferStatus.FAILED, error = err.message)
-                    }
-                    showBanner("Upload failed: ${err.message}", isError = true)
                 }
             }
         }
@@ -900,18 +1019,23 @@ class ContinuumSessionController(private val appContext: Context) {
         val pc = _preferences.value.pairedPC ?: return
         _incomingOffer.value = null
         scope.launch {
+            var lastDone = 0L
+            var lastTotal = offer.sizeBytes.coerceAtLeast(0L)
+            progressThrottler.shouldEmit(offer.transferId, TransferStatus.IN_PROGRESS, 0L, lastTotal)
+            wsProgressThrottler.shouldEmit(offer.transferId, TransferStatus.IN_PROGRESS, 0L, lastTotal)
             upsertTransfer(
                 TransferItem(
                     id = offer.transferId,
                     fileName = offer.fileName,
                     mimeType = offer.mimeType,
                     direction = TransferDirection.DOWNLOAD,
-                    totalBytes = offer.sizeBytes,
+                    totalBytes = lastTotal,
                     status = TransferStatus.IN_PROGRESS,
                     isFolderArchive = offer.isFolderArchive,
                     downloadPath = offer.downloadPath
                 )
             )
+            sendWs(WsMessage.transferProgress(offer.transferId, "download", 0L, lastTotal, 0.0, "inProgress"))
             runCatching {
                 httpClient.downloadToDownloads(
                     appContext,
@@ -920,29 +1044,58 @@ class ContinuumSessionController(private val appContext: Context) {
                     offer.mimeType,
                     pc
                 ) { done, total, speed ->
-                    updateTransfer(offer.transferId) {
-                        it.copy(
-                            bytesTransferred = done,
-                            totalBytes = total.coerceAtLeast(it.totalBytes),
-                            speedBytesPerSec = speed,
-                            status = TransferStatus.IN_PROGRESS
-                        )
+                    lastDone = done
+                    lastTotal = total.coerceAtLeast(lastTotal)
+                    if (progressThrottler.shouldEmit(offer.transferId, TransferStatus.IN_PROGRESS, done, lastTotal)) {
+                        updateTransfer(offer.transferId) {
+                            it.copy(
+                                bytesTransferred = done,
+                                totalBytes = lastTotal,
+                                speedBytesPerSec = speed,
+                                status = TransferStatus.IN_PROGRESS
+                            )
+                        }
+                    }
+                    if (wsProgressThrottler.shouldEmit(offer.transferId, TransferStatus.IN_PROGRESS, done, lastTotal)) {
+                        sendWs(WsMessage.transferProgress(offer.transferId, "download", done, lastTotal, speed, "inProgress"))
                     }
                 }
             }.onSuccess { savedUri ->
+                val finalBytes = lastTotal.coerceAtLeast(lastDone)
+                progressThrottler.shouldEmit(offer.transferId, TransferStatus.COMPLETED, finalBytes, finalBytes)
+                wsProgressThrottler.shouldEmit(offer.transferId, TransferStatus.COMPLETED, finalBytes, finalBytes)
                 updateTransfer(offer.transferId) {
                     it.copy(
-                        bytesTransferred = it.totalBytes,
+                        bytesTransferred = finalBytes,
+                        totalBytes = finalBytes,
+                        speedBytesPerSec = 0.0,
                         status = TransferStatus.COMPLETED,
                         savedUri = savedUri
                     )
                 }
+                sendWs(WsMessage.transferProgress(offer.transferId, "download", finalBytes, finalBytes, 0.0, "completed"))
                 showBanner("Saved ${offer.fileName} to Downloads/Continuum")
-            }.onFailure { err ->
-                updateTransfer(offer.transferId) {
-                    it.copy(status = TransferStatus.FAILED, error = err.message)
+                if (!isForeground) {
+                    LocalNotificationHelper.notifyTransferCompleted(appContext, offer.fileName)
                 }
-                showBanner("Download failed: ${err.message}", isError = true)
+            }.onFailure { err ->
+                val reason = err.message ?: "Download failed"
+                progressThrottler.shouldEmit(offer.transferId, TransferStatus.FAILED, lastDone, lastTotal)
+                wsProgressThrottler.shouldEmit(offer.transferId, TransferStatus.FAILED, lastDone, lastTotal)
+                updateTransfer(offer.transferId) {
+                    it.copy(
+                        bytesTransferred = lastDone,
+                        totalBytes = lastTotal,
+                        speedBytesPerSec = 0.0,
+                        status = TransferStatus.FAILED,
+                        error = reason
+                    )
+                }
+                sendWs(WsMessage.transferProgress(offer.transferId, "download", lastDone, lastTotal, 0.0, "failed", error = reason))
+                showBanner("Download failed: $reason", isError = true)
+                if (!isForeground) {
+                    LocalNotificationHelper.notifyTransferFailed(appContext, offer.fileName, reason)
+                }
             }
         }
     }

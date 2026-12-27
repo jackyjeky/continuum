@@ -122,6 +122,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
+        val tab = intent.getIntExtra("continuum_tab", -1)
+        if (tab in 0..4) {
+            viewModel.selectTab(tab)
+            intent.removeExtra("continuum_tab")
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val streamUri = extractStreamUri(intent)

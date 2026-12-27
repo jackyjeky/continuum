@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPasteGo
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -58,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +77,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.continuum.android.BuildConfig
 import com.continuum.android.protocol.DiscoveredPC
 import com.continuum.android.service.PermissionHelpers
@@ -86,6 +91,7 @@ import com.continuum.android.ui.theme.ContinuumTheme
 fun ConnectScreen(viewModel: ContinuumViewModel) {
     val c = ContinuumTheme.colors
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs by viewModel.preferences.collectAsState()
     val status by viewModel.connectionStatus.collectAsState()
     val rttMs by viewModel.rttMs.collectAsState()
@@ -114,6 +120,22 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
     ) {
         viewModel.refreshCapabilities()
         viewModel.syncSmsThreads()
+    }
+
+    var postNotifGranted by remember { mutableStateOf(PermissionHelpers.hasPostNotificationsPermission(context)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                postNotifGranted = PermissionHelpers.hasPostNotificationsPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val postNotifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        postNotifGranted = granted || PermissionHelpers.hasPostNotificationsPermission(context)
     }
 
     LazyColumn(
@@ -156,45 +178,7 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val isConnected = status == ConnectionStatus.CONNECTED
-                    val infinite = rememberInfiniteTransition(label = "sonar")
-                    val pulse by infinite.animateFloat(
-                        initialValue = 0.55f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(2000, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "pulse"
-                    )
-
-                    Box(modifier = Modifier.size(124.dp), contentAlignment = Alignment.Center) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val ringColor = if (isConnected) c.systemGreen else c.accentBlue
-                            drawCircle(
-                                color = ringColor.copy(alpha = (1f - pulse) * 0.45f),
-                                radius = size.minDimension * 0.49f * pulse,
-                                style = Stroke(width = 3f)
-                            )
-                            drawCircle(
-                                color = ringColor.copy(alpha = 0.16f),
-                                radius = size.minDimension * 0.38f
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isConnected) c.systemGreen.copy(alpha = 0.18f) else c.accentBlue.copy(alpha = 0.15f),
-                            modifier = Modifier.size(74.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DesktopWindows,
-                                    contentDescription = null,
-                                    tint = if (isConnected) c.systemGreen else c.accentBlue,
-                                    modifier = Modifier.size(34.dp)
-                                )
-                            }
-                        }
-                    }
+                    ConnectionSonarRing(isConnected = isConnected)
 
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -318,6 +302,17 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                             actionLabel = if (prefs.persistentServiceEnabled) "Disable" else "Enable",
                             onAction = { viewModel.setPersistentService(!prefs.persistentServiceEnabled) }
                         )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !postNotifGranted) {
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                            ServiceStatusRow(
+                                icon = Icons.Rounded.NotificationsActive,
+                                title = "App Notifications",
+                                subtitle = "Allow local alerts for incoming Quick Chat messages and file transfers",
+                                ready = false,
+                                actionLabel = "Allow",
+                                onAction = { postNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                            )
+                        }
                         // Restricted services (notifications, SMS, mirroring, touch) ship in the FullSMS build only.
                         if (BuildConfig.FULL_EDITION) {
                             HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
@@ -330,29 +325,29 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                                 onAction = { PermissionHelpers.openNotificationListenerSettings(context) }
                             )
                             HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
-                                ServiceStatusRow(
-                                    icon = Icons.Rounded.Sms,
-                                    title = "SMS Inbox & Sender",
-                                    subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
-                                    ready = caps.sms,
-                                    actionLabel = if (caps.sms) "Sync" else "Allow",
-                                    onAction = {
-                                        if (caps.sms) {
-                                            viewModel.syncSmsThreads()
-                                            viewModel.showBanner("SMS threads synced")
-                                        } else {
-                                            smsPermLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.READ_SMS,
-                                                    Manifest.permission.SEND_SMS,
-                                                    Manifest.permission.RECEIVE_SMS,
-                                                    Manifest.permission.READ_CONTACTS
-                                                )
+                            ServiceStatusRow(
+                                icon = Icons.Rounded.Sms,
+                                title = "SMS Inbox & Sender",
+                                subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
+                                ready = caps.sms,
+                                actionLabel = if (caps.sms) "Sync" else "Allow",
+                                onAction = {
+                                    if (caps.sms) {
+                                        viewModel.syncSmsThreads()
+                                        viewModel.showBanner("SMS threads synced")
+                                    } else {
+                                        smsPermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_SMS,
+                                                Manifest.permission.SEND_SMS,
+                                                Manifest.permission.RECEIVE_SMS,
+                                                Manifest.permission.READ_CONTACTS
                                             )
-                                        }
+                                        )
                                     }
-                                )
-                                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                                }
+                            )
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
                             ServiceStatusRow(
                                 icon = Icons.AutoMirrored.Rounded.ScreenShare,
                                 title = "Screen Mirroring",
@@ -373,6 +368,42 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                                 actionLabel = if (caps.remoteTouch) "Manage" else "Enable",
                                 onAction = { PermissionHelpers.openAccessibilitySettings(context) }
                             )
+                        } else {
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = c.accentBlue.copy(alpha = 0.10f),
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = null,
+                                            tint = c.secondaryText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Notification Mirroring, SMS & Screen Control",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = c.primaryText
+                                    )
+                                    Text(
+                                        "Omitted from Continuum-Android.apk (Standard) so Google Play Protect allows direct installation. Install Continuum-Android-FullSMS.apk via ADB to enable them.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = c.secondaryText
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -615,3 +646,48 @@ private fun ServiceStatusRow(
         }
     }
 }
+
+@Composable
+private fun ConnectionSonarRing(isConnected: Boolean) {
+    val c = ContinuumTheme.colors
+    val infinite = rememberInfiniteTransition(label = "sonar")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse"
+    )
+
+    Box(modifier = Modifier.size(124.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val ringColor = if (isConnected) c.systemGreen else c.accentBlue
+            drawCircle(
+                color = ringColor.copy(alpha = (1f - pulse) * 0.45f),
+                radius = size.minDimension * 0.49f * pulse,
+                style = Stroke(width = 3f)
+            )
+            drawCircle(
+                color = ringColor.copy(alpha = 0.16f),
+                radius = size.minDimension * 0.38f
+            )
+        }
+        Surface(
+            shape = CircleShape,
+            color = if (isConnected) c.systemGreen.copy(alpha = 0.18f) else c.accentBlue.copy(alpha = 0.15f),
+            modifier = Modifier.size(74.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.DesktopWindows,
+                    contentDescription = null,
+                    tint = if (isConnected) c.systemGreen else c.accentBlue,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+    }
+}
+

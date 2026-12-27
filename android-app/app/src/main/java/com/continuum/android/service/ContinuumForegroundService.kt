@@ -2,8 +2,6 @@ package com.continuum.android.service
 
 import android.app.Activity
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -157,8 +155,9 @@ class ContinuumForegroundService : Service() {
 
     private fun promoteForeground(withMediaProjection: Boolean, text: String) {
         val notification = buildNotification(text)
+        val allowProjection = withMediaProjection && com.continuum.android.BuildConfig.FULL_EDITION
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (withMediaProjection) {
+            if (allowProjection) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -174,18 +173,7 @@ class ContinuumForegroundService : Service() {
     }
 
     private fun ensureChannel() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                "Continuum Background Link",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps notifications, SMS sync, photos, and transfers connected over Wi-Fi."
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(ch)
-        }
+        LocalNotificationHelper.ensureChannels(this)
     }
 
     private fun buildNotification(statusText: String): Notification {
