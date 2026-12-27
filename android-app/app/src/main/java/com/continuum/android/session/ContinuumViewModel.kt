@@ -12,7 +12,6 @@ import com.continuum.android.protocol.DiscoveredPC
 import com.continuum.android.protocol.MirrorState
 import com.continuum.android.protocol.PairingQRPayload
 import com.continuum.android.protocol.TransferItem
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class ContinuumViewModel(application: Application) : AndroidViewModel(application) {
@@ -27,7 +26,7 @@ class ContinuumViewModel(application: Application) : AndroidViewModel(applicatio
     val mediaPermissionGranted: StateFlow<Boolean> get() = controller.mediaPermissionGranted
     val capabilities: StateFlow<AndroidCapabilities> get() = controller.capabilities
     val mirrorState: StateFlow<MirrorState> get() = controller.mirrorState
-    val mirrorPermissionRequestFlow: SharedFlow<MirrorStartParams> get() = controller.mirrorPermissionRequestFlow
+    val pendingMirrorPermissionRequest: StateFlow<MirrorStartParams?> get() = controller.pendingMirrorPermissionRequest
     val discoveredPCs: StateFlow<List<DiscoveredPC>> get() = controller.discoveredPCs
     val isSearching: StateFlow<Boolean> get() = controller.isSearching
     val transfers: StateFlow<List<TransferItem>> get() = controller.transfers
@@ -76,6 +75,7 @@ class ContinuumViewModel(application: Application) : AndroidViewModel(applicatio
     fun confirmPendingShareSendFiles() = controller.confirmPendingShareSendFiles()
     fun confirmPendingShareCopyClipboard() = controller.confirmPendingShareCopyClipboard()
     fun requestStartMirror() = controller.requestStartMirrorFromPhone()
+    fun consumeMirrorPermissionRequest() = controller.consumeMirrorPermissionRequest()
     fun stopMirror() = controller.stopMirror()
     fun syncSmsThreads() = controller.syncSmsThreads()
 }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
@@ -351,7 +351,7 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                         )
                         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
                         ServiceStatusRow(
-                            icon = Icons.Rounded.ScreenShare,
+                            icon = Icons.AutoMirrored.Rounded.ScreenShare,
                             title = "Screen Mirroring",
                             subtitle = if (mirrorState.active) "Streaming ${mirrorState.width}×${mirrorState.height} live" else "Share screen over LAN via MediaProjection",
                             ready = mirrorState.active,

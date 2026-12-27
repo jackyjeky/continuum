@@ -73,10 +73,13 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.mirrorPermissionRequestFlow.collect { params ->
-                    pendingMirrorParams = params
-                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                viewModel.pendingMirrorPermissionRequest.collect { params ->
+                    if (params != null) {
+                        pendingMirrorParams = params
+                        viewModel.consumeMirrorPermissionRequest()
+                        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                    }
                 }
             }
         }

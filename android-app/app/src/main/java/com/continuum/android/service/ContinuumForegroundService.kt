@@ -50,6 +50,7 @@ class ContinuumForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!isRunning) return
             val intent = Intent(context, ContinuumForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -76,6 +77,7 @@ class ContinuumForegroundService : Service() {
         }
 
         fun stopMediaProjection(context: Context) {
+            if (!isRunning) return
             val intent = Intent(context, ContinuumForegroundService::class.java).apply {
                 action = ACTION_STOP_MIRROR
             }

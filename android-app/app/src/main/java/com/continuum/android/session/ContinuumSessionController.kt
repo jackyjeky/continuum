@@ -46,11 +46,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -151,8 +148,8 @@ class ContinuumSessionController(private val appContext: Context) {
     private val _mirrorState = MutableStateFlow(MirrorState())
     val mirrorState: StateFlow<MirrorState> = _mirrorState.asStateFlow()
 
-    private val _mirrorPermissionRequest = MutableSharedFlow<MirrorStartParams>(extraBufferCapacity = 1)
-    val mirrorPermissionRequestFlow: SharedFlow<MirrorStartParams> = _mirrorPermissionRequest.asSharedFlow()
+    private val _pendingMirrorPermissionRequest = MutableStateFlow<MirrorStartParams?>(null)
+    val pendingMirrorPermissionRequest: StateFlow<MirrorStartParams?> = _pendingMirrorPermissionRequest.asStateFlow()
 
     val discoveredPCs: StateFlow<List<DiscoveredPC>> = discovery.discoveredPCs
     val isSearching: StateFlow<Boolean> = discovery.isSearching
@@ -579,7 +576,11 @@ class ContinuumSessionController(private val appContext: Context) {
 
     // Screen Mirroring callbacks & controls
     fun requestStartMirrorFromPhone(params: MirrorStartParams = MirrorStartParams()) {
-        _mirrorPermissionRequest.tryEmit(params)
+        _pendingMirrorPermissionRequest.value = params
+    }
+
+    fun consumeMirrorPermissionRequest() {
+        _pendingMirrorPermissionRequest.value = null
     }
 
     fun startMirrorWithProjection(
@@ -739,7 +740,7 @@ class ContinuumSessionController(private val appContext: Context) {
                 )
                 _mirrorState.value = waiting
                 sendWs(WsMessage.mirrorState(waiting))
-                _mirrorPermissionRequest.tryEmit(params)
+                _pendingMirrorPermissionRequest.value = params
                 if (!isForeground) {
                     runCatching {
                         val launch = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
