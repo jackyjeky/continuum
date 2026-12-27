@@ -69,7 +69,7 @@ pub fn run() {
             let clip_item = MenuItem::with_id(
                 app,
                 "push_clip",
-                "Push Clipboard to iPhone",
+                "Push Clipboard to Phone",
                 true,
                 None::<&str>,
             )?;
@@ -78,7 +78,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
-                .tooltip("Continuum — iPhone Companion")
+                .tooltip("Continuum — Phone Companion")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(win) = app.get_webview_window("main") {

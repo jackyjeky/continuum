@@ -121,7 +121,7 @@ impl Default for AppSettings {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Windows PC".to_string());
         let downloads_dir = dirs::download_dir()
-            .unwrap_or_else(|| std::env::temp_dir())
+            .unwrap_or_else(std::env::temp_dir)
             .join("Continuum")
             .to_string_lossy()
             .to_string();
@@ -285,7 +285,7 @@ pub struct AssetsPageResponse {
     pub assets: Vec<PhotoAssetDTO>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteStats {
     pub total_events: u64,
@@ -297,22 +297,6 @@ pub struct RemoteStats {
     pub power_commands: u64,
     pub last_event: Option<String>,
     pub last_event_at: Option<String>,
-}
-
-impl Default for RemoteStats {
-    fn default() -> Self {
-        Self {
-            total_events: 0,
-            cursor_moves: 0,
-            clicks: 0,
-            scrolls: 0,
-            keystrokes: 0,
-            media_commands: 0,
-            power_commands: 0,
-            last_event: None,
-            last_event_at: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

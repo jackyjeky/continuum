@@ -38,8 +38,8 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "shortDescription": "Local-first Apple Continuity companion for iPhone and Windows",
-    "longDescription": "Continuum connects your iPhone and Windows PC over local Wi-Fi with zero cloud accounts: direct Photo & Live Photo Explorer, high-speed AirDrop-style file transfers, Universal Clipboard, URL handoff, and PC remote trackpad.",
+    "shortDescription": "Local-first Apple Continuity companion for Windows, Android, and iPhone",
+    "longDescription": "Continuum connects your Android phone, iPhone, and Windows PC over local Wi-Fi with zero cloud accounts: Notifications with inline reply, SMS inbox and sender, live Android screen mirroring with remote touch, direct Photo & Live Photo Explorer, AirDrop-style file transfers, Quick Chat, Universal Clipboard, URL handoff, and PC remote trackpad.",
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

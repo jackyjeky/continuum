@@ -112,42 +112,6 @@ class SmsRepository(private val context: Context) {
         return results.sortedBy { it.timestamp }
     }
 
-    fun findLatestIncoming(): SmsMessage? {
-        if (!PermissionHelpers.hasSmsPermissions(context)) return null
-        val projection = arrayOf(
-            Telephony.Sms._ID,
-            Telephony.Sms.THREAD_ID,
-            Telephony.Sms.ADDRESS,
-            Telephony.Sms.BODY,
-            Telephony.Sms.DATE,
-            Telephony.Sms.READ
-        )
-        return runCatching {
-            context.contentResolver.query(
-                Telephony.Sms.Inbox.CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${Telephony.Sms.DATE} DESC"
-            )?.use { c ->
-                if (c.moveToFirst()) {
-                    val addr = c.getString(2) ?: "Unknown"
-                    SmsMessage(
-                        id = c.getString(0) ?: "",
-                        threadId = c.getString(1) ?: addr,
-                        address = addr,
-                        contactName = lookupContactName(addr),
-                        body = c.getString(3) ?: "",
-                        timestamp = c.getLong(4),
-                        direction = "incoming",
-                        status = "received",
-                        read = c.getInt(5) == 1
-                    )
-                } else null
-            }
-        }.getOrNull()
-    }
-
     fun sendSms(address: String, body: String): Result<SmsMessage> {
         if (!PermissionHelpers.hasSmsPermissions(context)) {
             return Result.failure(SecurityException("SMS permissions not granted."))

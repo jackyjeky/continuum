@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -490,7 +490,7 @@ impl AppState {
     }
 
     pub async fn set_notifications(&self, mut items: Vec<NotificationItem>) -> Vec<NotificationItem> {
-        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        items.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
         if items.len() > 80 {
             items.truncate(80);
         }
@@ -502,7 +502,7 @@ impl AppState {
         let mut list = self.notifications.write().await;
         list.retain(|n| n.key != item.key);
         list.push(item);
-        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        list.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
         if list.len() > 80 {
             list.truncate(80);
         }
@@ -516,7 +516,7 @@ impl AppState {
     }
 
     pub async fn set_sms_threads(&self, mut threads: Vec<SmsThread>) -> Vec<SmsThread> {
-        threads.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        threads.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
         *self.sms_threads.write().await = threads.clone();
         threads
     }
@@ -575,7 +575,7 @@ impl AppState {
                     message_count: 1,
                 });
             }
-            list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            list.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
             list.clone()
         };
 
@@ -718,7 +718,7 @@ impl AppState {
     }
 }
 
-fn load_or_create_pc_id(data_dir: &PathBuf) -> String {
+fn load_or_create_pc_id(data_dir: &Path) -> String {
     let path = data_dir.join("identity.json");
     if let Ok(raw) = std::fs::read_to_string(&path) {
         if let Ok(parsed) = serde_json::from_str::<IdentityFile>(&raw) {
@@ -735,7 +735,7 @@ fn load_or_create_pc_id(data_dir: &PathBuf) -> String {
     id
 }
 
-fn load_settings(data_dir: &PathBuf) -> AppSettings {
+fn load_settings(data_dir: &Path) -> AppSettings {
     let path = data_dir.join("config.json");
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
@@ -745,7 +745,7 @@ fn load_settings(data_dir: &PathBuf) -> AppSettings {
     AppSettings::default()
 }
 
-fn load_paired_devices(data_dir: &PathBuf) -> Vec<PairedDevice> {
+fn load_paired_devices(data_dir: &Path) -> Vec<PairedDevice> {
     let path = data_dir.join("paired_devices.json");
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(parsed) = serde_json::from_str::<Vec<PairedDevice>>(&raw) {
@@ -755,7 +755,7 @@ fn load_paired_devices(data_dir: &PathBuf) -> Vec<PairedDevice> {
     Vec::new()
 }
 
-fn load_chat_messages(data_dir: &PathBuf) -> Vec<ChatMessage> {
+fn load_chat_messages(data_dir: &Path) -> Vec<ChatMessage> {
     let path = data_dir.join("chat_history.json");
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(parsed) = serde_json::from_str::<Vec<ChatMessage>>(&raw) {
@@ -801,11 +801,9 @@ pub fn render_qr_svg(payload: &str) -> String {
 
 pub fn detect_lan_ips() -> Vec<String> {
     let mut out = Vec::new();
-    if let Ok(primary) = local_ip_address::local_ip() {
-        if let IpAddr::V4(v4) = primary {
-            if !v4.is_loopback() {
-                out.push(v4.to_string());
-            }
+    if let Ok(IpAddr::V4(v4)) = local_ip_address::local_ip() {
+        if !v4.is_loopback() {
+            out.push(v4.to_string());
         }
     }
     if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {

@@ -1,82 +1,173 @@
 # Continuum
 
-**Apple Continuity for iPhone, Android ↔ Windows — 100% Local-First, Open-Source, Zero Cloud.**
+**Apple Continuity for Windows, Android, and iPhone — 100% local-first, open-source, zero cloud.**
 
-Continuum connects your iPhone, Android phone, and Windows PC over your local Wi-Fi network with an authentic **Apple Human Interface Guidelines (HIG)** aesthetic — no Microsoft Account, no iCloud detour, no telemetry, and no OEM lock-in.
+Connect your **Android phone** or **iPhone** to your **Windows PC** over local Wi-Fi with an authentic **Apple Human Interface Guidelines (HIG)** aesthetic — no Microsoft Account, no iCloud detour, no telemetry, and no OEM lock-in.
 
-- **[Phone Link Feature Parity Benchmark → `docs/BENCHMARK_PARITY.md`](docs/BENCHMARK_PARITY.md)**
-- **[Local LAN Wire Protocol Specification → `docs/PROTOCOL.md`](docs/PROTOCOL.md)**
+**[Download the latest release](https://github.com/jackyjeky/continuum/releases/latest)** · every release includes a unified `SHA256SUMS.txt` you can verify.
+
+[![Build & Release Continuum](https://github.com/jackyjeky/continuum/actions/workflows/build.yml/badge.svg)](https://github.com/jackyjeky/continuum/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/jackyjeky/continuum?label=release)](https://github.com/jackyjeky/continuum/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)
+![Android](https://img.shields.io/badge/Android-API%2026%2B-3DDC84?logo=android&logoColor=white)
+![iOS](https://img.shields.io/badge/iOS-16%2B%20(AltStore%20%2F%20SideStore)-000000?logo=apple&logoColor=white)
 
 ---
 
-## Architecture Overview
+## Why Continuum?
+
+Microsoft Phone Link locks its best cross-device features behind Samsung/OEM partnerships or Microsoft Accounts on Android, and relies on Bluetooth + iCloud compromises on iOS. **Continuum** runs entirely on your local subnet with a single open wire protocol (`_continuum._tcp`): pair via QR code or 6-digit PIN and get native-feeling continuity across all three platforms.
+
+### Core principles
+
+- **100% local Wi-Fi.** Every packet stays inside your home or studio LAN — no cloud relay, no account, no analytics.
+- **Original bytes.** Photos, Live Photos, videos, and folder archives transfer untouched without re-encoding.
+- **Apple Continuity craft.** Translucent glass surfaces, hairline `0.5px` dividers, Light/Dark palettes, and `tabular-nums` telemetry across Windows, iOS, and Android.
+- **Open & auditable.** Documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and benchmarked against Microsoft Phone Link in [`docs/BENCHMARK_PARITY.md`](docs/BENCHMARK_PARITY.md).
+
+---
+
+## Platform Feature Comparison
+
+| Feature | Windows Desktop | Android Companion | iOS Companion *(no jailbreak)* |
+| :--- | :---: | :---: | :---: |
+| **Zero-Config Discovery & QR / PIN Pairing** | mDNS host + QR/PIN | `NsdManager` + CameraX QR | Bonjour + Camera QR |
+| **Photo & Video Library Explorer** | Browse & batch save | `MediaStore` over LAN | `PhotoKit` + **Live Photo `.MOV`** |
+| **AirDrop-Style File & Folder Transfer** | Drag & drop + 4 MiB chunks | `ACTION_SEND` / `SEND_MULTIPLE` | Share Sheet Extension |
+| **Quick Chat (Offline LAN Notes & Attachments)** | iMessage-style tab | Compose thread | SwiftUI thread |
+| **Universal Clipboard & URL Handoff** | Text + PNG (`arboard`) | 1-tap Send / Get + Share | 1-tap + **Apple Shortcuts** (`AppIntents`) |
+| **PC Remote Trackpad, Keyboard & Media** | `enigo` + safety gates | Multi-touch haptic pad | Multi-touch haptic pad |
+| **Notification Sync & Inline Reply** | Notifications panel | `NotificationListenerService` + `RemoteInput` | *Blocked by iOS sandbox* (use Bluetooth ANCS) |
+| **SMS Inbox & Sender** | Two-pane SMS panel | `Telephony` + `SmsManager` | *Blocked by iOS sandbox* (use Bluetooth MAP) |
+| **Live Screen Mirroring & Remote Touch** | Interactive MJPEG Mirror | `MediaProjection` + `AccessibilityService` | *Blocked by iOS sandbox* (use AirPlay / UxPlay) |
+| **24/7 Background Persistence** | System tray daemon | `START_STICKY` FGS + Boot receiver | *Foreground socket only* (iOS suspends sockets) |
+
+> See [`docs/BENCHMARK_PARITY.md`](docs/BENCHMARK_PARITY.md) for the full Microsoft Phone Link (Android vs iOS) side-by-side matrix and documented iOS workarounds.
+
+---
+
+## Quick-Start Installation
+
+Download the artifacts from **[Releases → Latest](https://github.com/jackyjeky/continuum/releases/latest)**.
+
+| Platform | Artifact | Requirements |
+| :--- | :--- | :--- |
+| **Windows** | `Continuum-Windows-x64.exe` *(NSIS)* or `Continuum-Windows-x64.msi` | Windows 10/11 (x64), WebView2 Runtime |
+| **Android** | `Continuum-Android.apk` *(sideload-signed)* | Android 8.0+ (API 26–35) |
+| **iOS** | `Continuum-iOS-unsigned.ipa` | iOS 16+ via SideStore, AltStore, or Sideloadly |
+
+**Verify downloads:**
+
+```bash
+# Linux / macOS / Git Bash
+sha256sum -c SHA256SUMS.txt
+
+# Windows PowerShell
+Get-FileHash .\Continuum-Windows-x64.exe -Algorithm SHA256
+```
+
+### 1. Windows Setup
+1. Run `Continuum-Windows-x64.exe` (recommended, per-user install) or `Continuum-Windows-x64.msi`.
+2. Allow **Continuum** on **Private networks** when Windows Defender Firewall prompts.
+3. Launch Continuum — a QR code and 6-digit PIN appear on the **Overview** screen.
+
+### 2. Android Setup & Permissions
+1. Install `Continuum-Android.apk` (allow *Install unknown apps* once in your browser or Files app).
+2. Scan the QR code shown on Windows (or pick your PC under **Nearby Windows PCs**).
+3. Open **Connect → Phone Link Services** and enable the capabilities you want:
+   - **24/7 Background Service:** keeps the Wi-Fi link active after closing the app. Set Battery usage to **Unrestricted** in **Settings**.
+   - **Notification Sync & Reply:** grant *Notification Access* to stream alerts and reply inline via `RemoteInput` (WhatsApp, Instagram, Telegram, etc.).
+   - **SMS Inbox & Sender:** grant *SMS* (and optional *Contacts* for sender names).
+   - **Screen Mirroring & Remote Touch Control:** tap **Start** to approve `MediaProjection`, and enable *Continuum Touch Control* in Android **Accessibility** settings for clicks, swipes, navigation buttons, and typing.
+   - **MediaStore Photo Bridge:** allow *Photos & Videos* so Windows **Photos** can browse Android albums directly over LAN.
+
+### 3. iOS Sideloading (AltStore, SideStore & Sideloadly)
+No Mac or paid Apple Developer account is required — GitHub Actions builds `Continuum-iOS-unsigned.ipa` automatically on `macos-15`.
+
+- **SideStore (recommended — on-device Wi-Fi refresh):** Transfer `Continuum-iOS-unsigned.ipa` to your iPhone → open **SideStore → My Apps → `+`** → select the `.ipa` and sign with your Apple ID. Choose **Keep App Extensions** to enable the Share Sheet Extension (2 App IDs total; free Apple IDs refresh every 7 days).
+- **AltStore:** Install **AltServer** on Windows with Apple's direct-download iTunes & iCloud, install AltStore, then import `Continuum-iOS-unsigned.ipa`.
+- **Sideloadly:** Drag `Continuum-iOS-unsigned.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+
+**First-launch iOS checklist:**
+1. **Developer Mode (iOS 16+):** `Settings → Privacy & Security → Developer Mode → On` (reboot once).
+2. **Trust certificate:** `Settings → General → VPN & Device Management → [Your Apple ID] → Trust`.
+3. **Permissions:** Allow **Local Network**, **Photo Library (Full Access)**, and **Camera** (for QR pairing).
+4. **Apple Shortcuts (`AppIntents`):** Bind *Open URL on Windows*, *Send Clipboard to Windows*, or *Control Windows PC* to Back Tap or the Action Button.
+
+---
+
+## FAQ & Troubleshooting
+
+<details>
+<summary>Why does Continuum use plain HTTP / WebSocket instead of HTTPS?</summary>
+
+Continuum runs strictly on your local subnet with no public domain or certificate authority that sideloaded mobile apps can automatically trust. Pairing uses a 6-digit CSPRNG PIN (5-minute TTL, constant-time comparison, 5-attempt throttle) exchanged for a 256-bit bearer token, and uploaded filenames / handoff URLs are strictly validated. **Use Continuum only on trusted private home or studio Wi-Fi networks.**
+</details>
+
+<details>
+<summary>My Android phone kills the background link on HyperOS / MIUI / One UI?</summary>
+
+Open **Continuum → Settings → Battery Optimization → Unrestrict** (sets battery usage to *No restrictions*). On HyperOS/MIUI, also enable **Autostart** and lock Continuum in the Recents switcher so the `START_STICKY` foreground service stays alive.
+</details>
+
+<details>
+<summary>Why aren't Notification Reply, SMS, and Remote Touch available on iOS?</summary>
+
+Apple's iOS sandbox blocks third-party apps from reading system notifications, querying `sms.db`, injecting global touch events, or maintaining persistent background sockets without a jailbreak. Use Windows Bluetooth **ANCS/MAP** for basic iPhone alerts/SMS and an AirPlay receiver like **UxPlay** for view-only iPhone mirroring.
+</details>
+
+<details>
+<summary>How do Android Screen Mirroring and Remote Touch work?</summary>
+
+Android streams JPEG frames from `MediaProjection` using a compact 10-byte `CMIR` binary WebSocket header (`width`, `height`, `rotation` + JPEG payload). Windows serves those frames locally over `GET /api/v1/mirror/stream` (MJPEG, authenticated with a session-scoped token) and sends normalized `(0.0..1.0)` tap, long-press, swipe, nav, and text actions back to `ContinuumAccessibilityService`.
+</details>
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph iPhone["iPhone Companion (SwiftUI · iOS 16+)"]
-        UI["Connect · Messages · Transfers · Remote · Settings"]
-        PK["PhotoKit + NWListener Media Server"]
-        SH["Share Sheet Extension"]
-        AI["AppIntents / Apple Shortcuts"]
-    end
-
     subgraph Android["Android Companion (Kotlin · Compose · API 26+)"]
         AUI["Connect · Messages · Transfers · Remote · Settings"]
-        MS["MediaStore + Embedded HTTP Media Server"]
-        ASH["ACTION_SEND / SEND_MULTIPLE Share Sheet"]
+        AFGS["24/7 FGS · Notif Reply · SMS · Mirror · Accessibility"]
+        AMS["MediaStore + Embedded HTTP Media Server"]
     end
 
-    subgraph LAN["Local Wi-Fi Subnet (_continuum._tcp)"]
-        MDNS["mDNS / Bonjour / NsdManager Discovery"]
-        WS["Authenticated WebSocket + REST"]
-        HTTP["Chunked Streams & Media Proxy"]
+    subgraph iPhone["iPhone Companion (SwiftUI · iOS 16+)"]
+        IUI["Connect · Messages · Transfers · Remote · Settings"]
+        IPK["PhotoKit + NWListener Media Server"]
+        ISH["Share Extension & AppIntents"]
     end
 
-    subgraph Windows["Windows Client (Tauri v2 · Rust + React)"]
-        AX["Axum 0.8 Local Server & Tray"]
-        CB["arboard Clipboard Sync"]
-        EN["enigo Input / Media / Power"]
-        FE["React 19 · Tailwind v4 · Framer Motion"]
+    subgraph LAN["Local Wi-Fi (_continuum._tcp)"]
+        MDNS["mDNS / Bonjour / NsdManager"]
+        WS["Authenticated JSON + Binary CMIR WebSocket"]
+        HTTP["REST · 4 MiB Chunked Streams · Media Proxy"]
     end
 
-    UI <--> WS
-    PK --> HTTP
-    SH --> HTTP
-    AI --> WS
+    subgraph Windows["Windows Desktop (Tauri v2 · Rust + React)"]
+        AX["Axum 0.8 Server · MJPEG Stream · Tray"]
+        OS["arboard Clipboard · enigo Input/Media/Power"]
+        UI["React 19 · Tailwind v4 · Framer Motion"]
+    end
+
     AUI <--> WS
-    MS --> HTTP
-    ASH --> HTTP
+    AFGS <--> WS
+    AMS --> HTTP
+    IUI <--> WS
+    IPK --> HTTP
+    ISH --> HTTP
     MDNS --- AX
     WS <--> AX
     HTTP <--> AX
-    AX --- CB
-    AX --- EN
-    AX <--> FE
+    AX --- OS
+    AX <--> UI
 ```
 
----
-
-## Features
-
-### Group A — Included in Continuum (Surpassing iOS Phone Link & Cross-Platform)
-
-| Capability | Highlights |
-| :--- | :--- |
-| **Zero-Config Discovery & Pairing** | Bonjour / mDNS / Android `NsdManager` (`_continuum._tcp`) auto-discovery + scannable QR code or 6-digit PIN handshake (5-min TTL, constant-time compare, 5-attempt rate limit). |
-| **Quick Chat (Local Offline Messaging)** | iMessage-style **Messages** tab across Windows, iOS, and Android with clickable URLs, inline image/file attachments (reusing chunked transfer endpoints), delivery acks, history sync on connect, local persistence, and one-tap Copy / Save actions. |
-| **Android Notification Sync & Inline Reply** | Live `NotificationListenerService` streaming with app filter pills, app icons, dismiss-on-phone, and `RemoteInput` replies for WhatsApp, Instagram, Telegram, and more directly from Windows **Notifications**. |
-| **Android SMS Inbox & Sender** | Read & search `Telephony` conversations, receive live incoming texts via `BroadcastReceiver` + `ContentObserver`, and send single/multipart SMS via `SmsManager` from Windows **SMS**. |
-| **Android Screen Mirroring & Remote Touch** | Live `MediaProjection` binary (`CMIR`) → local MJPEG stream in Windows **Mirror** with `AccessibilityService` click, long-press, drag/scroll-to-swipe, global nav actions (`Back`, `Home`, `Recents`, `Shade`, `Lock`), and focused text typing. |
-| **24/7 Persistent Foreground Service** | `START_STICKY` Android service (`dataSync` + dynamic `mediaProjection` promotion) with `BOOT_COMPLETED` auto-restart keeps notifications, SMS, photos, and transfers online in the background. |
-| **Direct Photo, Video & Live Photo Explorer** | Browse iOS Smart/User Albums (`PhotoKit`) or Android buckets (`MediaStore`) directly over LAN — **no 2,000-photo limit, no iCloud needed**, with inline Live Photo `.MOV` playback on iOS. |
-| **AirDrop-Style File & Folder Transfer** | Bi-directional drag-and-drop canvas, automatic folder-to-`.zip` archiving, resumable **4 MiB chunked HTTP streaming** with SHA-256 verification, radial progress rings, live MB/s + ETA, plus native **iOS Share Sheet Extension** and **Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`** share targets. |
-| **Universal Clipboard & URL Handoff** | Two-way text & PNG image clipboard sync with echo suppression, plus `Open URL on Windows` via **iOS `AppIntents`** (Shortcuts / Action Button / Back Tap) and **Android Share Sheet**. |
-| **PC Remote Trackpad, Keyboard & Media** | Low-latency WebSocket trackpad (1-finger move/tap, 2-finger right-click/scroll, drag lock, haptics), inline keyboard + modifier keys, Windows media/volume controls, and safety-gated Lock/Sleep controls. |
-| **Live Device Telemetry** | Translucent macOS-style sidebar status pill showing dynamic `iOS` / `Android` device badge, battery %, charging state, Wi-Fi indicator, and ping/pong RTT latency. |
-
-### Group B — iOS Sandbox Boundaries (Workarounds Documented)
-
-Apple's iOS sandbox restricts third-party apps from remote touch injection, reading `sms.db`, running 24/7 background sockets, routing cellular HFP calls, or toggling Personal Hotspot. See [`docs/BENCHMARK_PARITY.md`](docs/BENCHMARK_PARITY.md#4-group-b--ios-sandbox-boundaries--closest-native-workarounds) for the full analysis and recommended native workarounds (e.g., **UxPlay** AirPlay receiver for view-only screen mirroring, native **Windows Bluetooth MAP/HFP** pairing for SMS/calls, and **Apple Shortcuts**).
+- **[Local LAN Wire Protocol Specification → `docs/PROTOCOL.md`](docs/PROTOCOL.md)**
+- **[Microsoft Phone Link Parity Benchmark → `docs/BENCHMARK_PARITY.md`](docs/BENCHMARK_PARITY.md)**
 
 ---
 
@@ -84,128 +175,80 @@ Apple's iOS sandbox restricts third-party apps from remote touch injection, read
 
 ```text
 continuum/
-├── docs/
-│   ├── BENCHMARK_PARITY.md       # Microsoft Phone Link (Android vs iOS) benchmark & parity matrix
-│   └── PROTOCOL.md               # v1.2 REST, WebSocket, Quick Chat, Notif, SMS, CMIR Mirror spec
 ├── windows-client/
-│   ├── src/                      # React 19 + TypeScript + Tailwind v4 + Framer Motion (Apple HIG UI)
-│   │                             # incl. NotificationsView, SmsView, MirrorView, ChatView
-│   └── src-tauri/                # Tauri v2 + Rust (Axum 0.8, MJPEG stream, mdns-sd, enigo, arboard)
-├── ios-app/
-│   ├── project.yml               # XcodeGen manifest (Main App + Share Sheet Extension)
-│   ├── Shared/                   # Protocol models, App Group store, BonjourBrowser, HTTP client
-│   ├── Continuum/                # SwiftUI app (incl. ChatView), PhotoKit, NWListener, AppIntents
-│   └── ContinuumShareExtension/  # Native iOS Share Sheet Extension
+│   ├── src/                      # React 19 + TypeScript + Tailwind v4 + Framer Motion
+│   └── src-tauri/                # Tauri v2 + Rust (Axum 0.8, mdns-sd, enigo, arboard, zip)
 ├── android-app/
 │   ├── gradlew                   # Gradle 8.9 wrapper
-│   └── app/                      # Kotlin + Jetpack Compose + Material 3 (NotificationListener,
-│                                 # SmsRepository, MediaProjection, Accessibility, 24/7 FGS, MediaStore)
-└── .github/workflows/
-    └── build.yml                 # Builds Windows .exe/.msi + unsigned iOS .ipa + Android .apk
+│   └── app/                      # Kotlin + Compose + Material 3 (NotificationListener,
+│                                 # SmsRepository, MediaProjection, Accessibility, 24/7 FGS)
+├── ios-app/
+│   ├── project.yml               # XcodeGen manifest (Main App + Share Sheet Extension)
+│   ├── Shared/                   # Protocol models, App Group store, Bonjour, HTTP client
+│   ├── Continuum/                # SwiftUI app, PhotoKit, NWListener, AppIntents
+│   └── ContinuumShareExtension/  # Native iOS Share Sheet Extension
+├── docs/
+│   ├── BENCHMARK_PARITY.md       # Phone Link (Android vs iOS) benchmark & parity matrix
+│   └── PROTOCOL.md               # v1.2 REST, WebSocket, Quick Chat, Notif, SMS & CMIR spec
+├── .github/workflows/build.yml   # Multi-platform CI + GitHub Releases + SHA256SUMS.txt
+├── LICENSE                       # MIT License
+└── README.md
 ```
 
 ---
 
-## Windows Installation & Local Development
+## Build from Source
 
-### Pre-Built Installer
-Download the latest `.exe` (NSIS) or `.msi` installer from **GitHub Releases** (or Actions artifacts on `main`).
-
-### Build From Source
-Prerequisites:
-- **Node.js 22+** & `npm`
-- **Rust stable** (`rustup`)
-- On Windows: **WebView2 Runtime** & **MSVC Build Tools**
-- On Linux dev/CI: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev`
+### Windows Client (`windows-client/`)
+Prerequisites: **Node.js 22+**, **Rust stable**, WebView2 Runtime & MSVC Build Tools on Windows (or `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev` on Linux).
 
 ```bash
 cd windows-client
-npm install
+npm ci
 npm run typecheck
 npm run build
 
-# Run Rust backend unit & integration tests
+# Rust backend checks & tests
 cd src-tauri
+cargo clippy --tests -- -D warnings
 cargo test
 
-# Run desktop app in development or package Windows installers
+# Dev server / installers
 cd ..
 npx tauri dev
 npx tauri build --bundles msi,nsis
 ```
 
----
-
-## Android Installation & Local Build
-
-Download **`Continuum-android.apk`** (and `Continuum-android.apk.sha256`) from **GitHub Releases** or the `continuum-android-apk` Actions artifact. The release APK is signed with a debug key so it can be sideloaded directly on Android 8.0+ (API 26–35) without Play Store setup.
-
-### Build From Source
+### Android Companion (`android-app/`)
 Prerequisites: **JDK 17+** and Android SDK (`platforms;android-35`, `build-tools;35.0.0`).
 
 ```bash
 cd android-app
-./gradlew testDebugUnitTest assembleRelease
+./gradlew testDebugUnitTest lintVitalRelease assembleRelease
 # Output: app/build/outputs/apk/release/app-release.apk
 ```
 
-### First-Launch Android Permissions Checklist
-1. **Install Unknown Apps:** Allow your browser or Files app to install `Continuum-android.apk`.
-2. **Photos & Videos (`READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO`):** Allow on the Connect tab so Windows `Photos` can browse Android albums directly over Wi-Fi.
-3. **Camera:** Allow once when scanning the Windows QR pairing code.
-4. **Share Sheet:** Share any file, photo, video, link, or text snippet from any Android app and choose **Continuum** to send straight to Windows.
+### iOS Companion (`ios-app/`)
+Prerequisites: **macOS** with **Xcode 16+** and **XcodeGen** (`brew install xcodegen`).
 
----
-
-## iOS Sideloading Guide (AltStore, SideStore & Sideloadly)
-
-No Mac or paid Apple Developer account is required — GitHub Actions builds an unsigned **`Continuum-unsigned.ipa`** on `macos-15` automatically.
-
-### Option A: SideStore (Recommended — On-Device Wi-Fi Refresh)
-1. Download `Continuum-unsigned.ipa` from **GitHub Releases** (or the `continuum-ios-unsigned-ipa` Actions artifact).
-2. Transfer the `.ipa` to your iPhone (Files app / iCloud Drive / LocalSend).
-3. Open **SideStore** → **My Apps** → tap **`+`** → pick `Continuum-unsigned.ipa`.
-4. Sign with your Apple ID. Free Apple IDs keep apps signed for **7 days** and allow **3 active sideloaded apps**; Continuum uses **2 App IDs** (Main App + Share Sheet Extension).
-   > **Tip:** If your free Apple ID hits the 10 weekly App ID limit or AltStore/SideStore prompts about extensions, choose **Keep App Extensions** to enable the Share Sheet Extension (recommended) or remove it to use just 1 App ID.
-
-### Option B: AltStore
-1. Install **AltServer** on Windows with Apple's direct-download iTunes & iCloud installers.
-2. Connect your iPhone and install **AltStore** via AltServer tray menu.
-3. Import `Continuum-unsigned.ipa` in **AltStore → My Apps → `+`**. AltStore refreshes over Wi-Fi automatically when AltServer is running.
-
-### Option C: Sideloadly (Windows USB/Wi-Fi)
-1. Install **Sideloadly** along with official iTunes/iCloud.
-2. Drag `Continuum-unsigned.ipa` into Sideloadly, enter your Apple ID, select your iPhone, and click **Start**.
-
-### First-Launch iOS Permissions Checklist
-1. **Developer Mode (iOS 16+):** `Settings → Privacy & Security → Developer Mode → On` (reboot once).
-2. **Trust Developer Certificate:** `Settings → General → VPN & Device Management → [Your Apple ID] → Trust`.
-3. **Local Network:** Tap **Allow** when prompted so Bonjour (`_continuum._tcp`) discovers your Windows PC.
-4. **Photo Library:** Choose **Full Access** so Windows can browse all albums, Videos, and Live Photos directly over LAN.
-5. **Camera:** Allow once if pairing via QR code scan.
-6. **Apple Shortcuts (`AppIntents`):** Open the **Shortcuts** app → search **Continuum** to bind *Open URL on Windows*, *Send Clipboard to Windows*, or *Control Windows PC* to Back Tap, Action Button, or Share Sheet automations.
-
-### Building iOS Locally on macOS
 ```bash
-brew install xcodegen
 cd ios-app
 xcodegen generate
 open Continuum.xcodeproj
 ```
-Select your Personal Team in **Signing & Capabilities** for both `Continuum` and `ContinuumShareExtension`, customize the bundle identifier if needed, and run on your iPhone.
+Select your Personal Team in **Signing & Capabilities** for both `Continuum` and `ContinuumShareExtension`, adjust the bundle identifier if needed, and build/run on device.
 
 ---
 
 ## Security & Privacy
 
-- **100% Local Network:** Zero external servers, analytics, or cloud relays.
-- **Authenticated Sessions:** 6-digit CSPRNG pairing PIN (5-minute TTL, constant-time compare, 5 attempts / 60s throttle) exchanged for a revocable 256-bit bearer token.
-- **Hardened Endpoints:** Uploaded filenames are stripped of traversal segments and Windows reserved device names; URL handoffs accept only `http://` and `https://`; the Windows mobile media proxy connects exclusively to the currently authenticated paired phone peer IP and advertised `mediaPort`.
-- **Safety Gates:** Remote Windows `Lock` and `Sleep` are **disabled by default** and require an explicit opt-in toggle in Desktop Settings.
-- **Trusted Wi-Fi Notice:** Because sideloaded iOS apps cannot trust custom root CAs automatically, Continuum v1 uses plain LAN HTTP/WebSocket authenticated with bearer tokens. **Only use Continuum on trusted private home or studio Wi-Fi networks.**
+- **Zero external traffic:** No cloud endpoints, analytics, or crash telemetry.
+- **Revocable pairing:** 6-digit CSPRNG PIN (5-min TTL, constant-time compare, 5-attempt / 60s throttle) exchanged for a 256-bit bearer token stored locally. Unpairing revokes the token and closes the WebSocket immediately.
+- **Strict input guards:** Upload filenames strip traversal paths and reserved Windows names; URL handoff allows only `http://` and `https://`; remote Windows chat attachment paths are always resolved server-side from verified transfer records; mobile media proxy requests connect only to the currently authenticated paired device IP and advertised port.
+- **Safety gates:** Remote Windows **Lock** and **Sleep** are disabled by default until explicitly enabled in Desktop Settings.
 
 ---
 
 ## License
 
-MIT License. See individual source headers for details.
+[MIT](LICENSE) © 2026 jackyjeky

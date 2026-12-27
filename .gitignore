@@ -3,36 +3,50 @@
 Thumbs.db
 .vscode/
 .idea/
+*.iml
 *.swp
+*.swo
 
 # Node / Frontend
-windows-client/node_modules/
+node_modules/
 windows-client/dist/
 windows-client/*.tsbuildinfo
 
 # Rust / Tauri
+target/
 windows-client/src-tauri/target/
 windows-client/src-tauri/gen/schemas/
+*.exe
+*.msi
 
 # Xcode / iOS
 ios-app/Continuum.xcodeproj/
 ios-app/build/
 ios-app/DerivedData/
-ios-app/*.ipa
-ios-app/*.ipa.sha256
+ios-app/release-output/
+*.ipa
+*.ipa.sha256
 *.xcuserstate
 *.xcworkspace/
 
-# Android / Gradle (keep gradlew & gradle/wrapper tracked)
+# Android / Gradle (keep gradlew, gradlew.bat & gradle/wrapper tracked)
+.gradle/
 android-app/.gradle/
 android-app/.kotlin/
 android-app/build/
 android-app/app/build/
+android-app/release-output/
 android-app/local.properties
-android-app/*.apk
-android-app/*.apk.sha256
+*.apk
+*.apk.sha256
 
-# Local Continuum runtime data & scratch
+# Local Continuum runtime data, secrets & signing keys
+windows-client/release-output/
+release-assets/
+dist-release/
+SHA256SUMS.txt
 *.local.json
 .env
 .env.*
+*.jks
+*.keystore

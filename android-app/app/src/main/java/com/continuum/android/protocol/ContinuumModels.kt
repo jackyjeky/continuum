@@ -387,8 +387,6 @@ data class WsMessage(
     val limit: Int? = null,
     val threads: List<SmsThread>? = null,
     val threadId: String? = null,
-    val smsMessages: List<SmsMessage>? = null,
-    val smsMessage: SmsMessage? = null,
     val requestId: String? = null,
     val address: String? = null,
     val body: String? = null,
