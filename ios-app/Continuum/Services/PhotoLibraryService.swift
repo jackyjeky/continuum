@@ -43,7 +43,7 @@ public final class PhotoLibraryService: @unchecked Sendable {
             (.smartAlbumLivePhotos, "Live Photos", "livePhotos"),
             (.smartAlbumVideos, "Videos", "videos"),
             (.smartAlbumScreenshots, "Screenshots", "screenshots"),
-            (.smartAlbumSelfies, "Selfies", "selfies"),
+            (.smartAlbumSelfPortraits, "Selfies", "selfies"),
         ]
 
         for (subtype, fallbackTitle, tag) in smartSpecs {
