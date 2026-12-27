@@ -5,12 +5,18 @@ import type {
   BootstrapState,
   ChatMessage,
   NavSection,
+  NotificationReplyResult,
+  SmsMessage,
+  SmsSendResult,
   TransferRecord,
 } from "./types/continuum";
 import { continuumApi } from "./lib/tauriBridge";
 import { Sidebar } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
+import { NotificationsView } from "./components/NotificationsView";
+import { SmsView } from "./components/SmsView";
 import { ChatView } from "./components/ChatView";
+import { MirrorView } from "./components/MirrorView";
 import { PhotosView } from "./components/PhotosView";
 import { TransfersView } from "./components/TransfersView";
 import { RemoteView } from "./components/RemoteView";
@@ -22,6 +28,9 @@ export function App() {
   const [state, setState] = useState<BootstrapState | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [smsMessagesByThread, setSmsMessagesByThread] = useState<Record<string, SmsMessage[]>>({});
+  const [lastReplyResult, setLastReplyResult] = useState<NotificationReplyResult | null>(null);
+  const [lastSmsSendResult, setLastSmsSendResult] = useState<SmsSendResult | null>(null);
 
   useEffect(() => {
     sectionRef.current = section;
@@ -99,6 +108,35 @@ export function App() {
               : prev
           );
         },
+        onNotificationsUpdated: (notifications) => {
+          setState((prev) => (prev ? { ...prev, notifications } : prev));
+        },
+        onNotificationReplyResult: (res) => {
+          setLastReplyResult(res);
+          setTimeout(
+            () => setLastReplyResult((cur) => (cur?.key === res.key ? null : cur)),
+            4000
+          );
+        },
+        onSmsThreads: (smsThreads) => {
+          setState((prev) => (prev ? { ...prev, smsThreads } : prev));
+        },
+        onSmsMessages: ({ threadId, messages }) => {
+          setSmsMessagesByThread((prev) => ({ ...prev, [threadId]: messages }));
+        },
+        onSmsReceived: () => {
+          /* Threads/messages already synced by continuum://sms-threads & sms-messages */
+        },
+        onSmsSendResult: (res) => {
+          setLastSmsSendResult(res);
+          setTimeout(
+            () => setLastSmsSendResult((cur) => (cur?.requestId === res.requestId ? null : cur)),
+            4000
+          );
+        },
+        onMirrorState: (mirrorState) => {
+          setState((prev) => (prev ? { ...prev, mirrorState } : prev));
+        },
         onActivity: (item) => {
           setState((prev) =>
             prev ? { ...prev, activities: [item, ...prev.activities].slice(0, 80) } : prev
@@ -157,6 +195,7 @@ export function App() {
   const activeTransferCount = state.transfers.filter(
     (t) => t.status === "queued" || t.status === "inProgress"
   ).length;
+  const smsUnreadCount = state.smsThreads.reduce((acc, t) => acc + (t.unreadCount || 0), 0);
 
   const handleUpdateSettings = async (next: AppSettings) => {
     const saved = await continuumApi.updateSettings(next);
@@ -240,6 +279,47 @@ export function App() {
     setState((prev) => (prev ? { ...prev, chatMessages: [] } : prev));
   };
 
+  const handleReplyNotification = async (key: string, replyText: string) => {
+    await continuumApi.replyNotification(key, replyText);
+  };
+
+  const handleDismissNotification = async (key: string) => {
+    await continuumApi.dismissNotification(key);
+    setState((prev) =>
+      prev
+        ? { ...prev, notifications: prev.notifications.filter((n) => n.key !== key) }
+        : prev
+    );
+  };
+
+  const handleRefreshNotifications = async () => {
+    await continuumApi.requestNotificationsSync();
+  };
+
+  const handleRefreshSmsThreads = async () => {
+    await continuumApi.requestSmsThreads();
+  };
+
+  const handleLoadSmsMessages = async (threadId: string) => {
+    const cached = await continuumApi.getSmsMessages(threadId);
+    if (cached.length > 0) {
+      setSmsMessagesByThread((prev) => ({ ...prev, [threadId]: cached }));
+    }
+    await continuumApi.requestSmsMessages(threadId);
+  };
+
+  const handleSendSms = async (address: string, body: string) => {
+    await continuumApi.sendSms(address, body);
+  };
+
+  const handleStartMirror = async (opts: { maxWidth: number; fps: number; quality: number }) => {
+    await continuumApi.startScreenMirror(opts);
+  };
+
+  const handleStopMirror = async () => {
+    await continuumApi.stopScreenMirror();
+  };
+
   return (
     <div className="h-full w-full flex overflow-hidden bg-[var(--continuum-bg)] text-[var(--continuum-text)]">
       <Sidebar
@@ -250,6 +330,9 @@ export function App() {
         mdnsActive={state.mdnsActive}
         activeTransferCount={activeTransferCount}
         unreadChatCount={unreadChatCount}
+        notificationCount={state.notifications.length}
+        smsUnreadCount={smsUnreadCount}
+        mirrorActive={state.mirrorState.active}
       />
 
       <main className="flex-1 h-full overflow-y-auto px-8 py-7">
@@ -277,6 +360,27 @@ export function App() {
                   onNavigate={setSection}
                 />
               )}
+              {section === "notifications" && (
+                <NotificationsView
+                  notifications={state.notifications}
+                  connectedDevice={state.connectedDevice}
+                  lastReplyResult={lastReplyResult}
+                  onReply={handleReplyNotification}
+                  onDismiss={handleDismissNotification}
+                  onRefresh={handleRefreshNotifications}
+                />
+              )}
+              {section === "sms" && (
+                <SmsView
+                  threads={state.smsThreads}
+                  messagesByThread={smsMessagesByThread}
+                  connectedDevice={state.connectedDevice}
+                  lastSendResult={lastSmsSendResult}
+                  onRefreshThreads={handleRefreshSmsThreads}
+                  onLoadMessages={handleLoadSmsMessages}
+                  onSendSms={handleSendSms}
+                />
+              )}
               {section === "chat" && (
                 <ChatView
                   messages={state.chatMessages}
@@ -284,6 +388,19 @@ export function App() {
                   isDragOver={isDragOver}
                   onSend={handleSendChat}
                   onClear={handleClearChat}
+                />
+              )}
+              {section === "mirror" && (
+                <MirrorView
+                  connectedDevice={state.connectedDevice}
+                  mirrorState={state.mirrorState}
+                  serverPort={state.serverPort}
+                  localProxyToken={state.localProxyToken}
+                  onStart={handleStartMirror}
+                  onStop={handleStopMirror}
+                  onTouch={(params) => continuumApi.sendMirrorTouch(params).then(() => undefined)}
+                  onKey={(action) => continuumApi.sendMirrorKey(action).then(() => undefined)}
+                  onText={(text) => continuumApi.sendMirrorText(text).then(() => undefined)}
                 />
               )}
               {section === "photos" && (

@@ -171,6 +171,21 @@ pub fn run() {
             commands::send_chat_message,
             commands::pick_chat_attachments,
             commands::clear_chat_history,
+            commands::get_notifications,
+            commands::reply_notification,
+            commands::dismiss_notification,
+            commands::request_notifications_sync,
+            commands::get_sms_threads,
+            commands::get_sms_messages,
+            commands::request_sms_threads,
+            commands::request_sms_messages,
+            commands::send_sms,
+            commands::get_mirror_state,
+            commands::start_screen_mirror,
+            commands::stop_screen_mirror,
+            commands::send_mirror_touch,
+            commands::send_mirror_key,
+            commands::send_mirror_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Continuum");

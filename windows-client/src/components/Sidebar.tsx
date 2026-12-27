@@ -4,9 +4,12 @@ import {
   Battery,
   BatteryCharging,
   BatteryLow,
+  Bell,
   Compass,
   Image,
+  MessageCircle,
   MessageSquare,
+  MonitorSmartphone,
   MousePointer2,
   Settings,
   Smartphone,
@@ -22,11 +25,17 @@ interface SidebarProps {
   mdnsActive: boolean;
   activeTransferCount: number;
   unreadChatCount: number;
+  notificationCount: number;
+  smsUnreadCount: number;
+  mirrorActive: boolean;
 }
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof Compass }[] = [
   { id: "overview", label: "Overview", icon: Compass },
+  { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "sms", label: "SMS", icon: MessageCircle },
   { id: "chat", label: "Messages", icon: MessageSquare },
+  { id: "mirror", label: "Mirror", icon: MonitorSmartphone },
   { id: "photos", label: "Photos", icon: Image },
   { id: "transfers", label: "Transfers", icon: ArrowLeftRight },
   { id: "remote", label: "Remote", icon: MousePointer2 },
@@ -62,6 +71,9 @@ export function Sidebar({
   mdnsActive,
   activeTransferCount,
   unreadChatCount,
+  notificationCount,
+  smsUnreadCount,
+  mirrorActive,
 }: SidebarProps) {
   return (
     <aside
@@ -139,6 +151,10 @@ export function Sidebar({
                 ? activeTransferCount
                 : item.id === "chat"
                 ? unreadChatCount
+                : item.id === "notifications"
+                ? notificationCount
+                : item.id === "sms"
+                ? smsUnreadCount
                 : 0;
             return (
               <button
@@ -166,6 +182,9 @@ export function Sidebar({
                   strokeWidth={active ? 2.1 : 1.75}
                 />
                 <span className="relative z-10 flex-1 text-left">{item.label}</span>
+                {item.id === "mirror" && mirrorActive && (
+                  <span className="relative z-10 w-2 h-2 rounded-full bg-[#34C759] dark:bg-[#30D158] animate-pulse" />
+                )}
                 {badge > 0 && (
                   <span className="relative z-10 px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-[#007AFF] dark:bg-[#0A84FF] text-white tabular-nums">
                     {badge}

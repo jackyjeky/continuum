@@ -30,17 +30,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.continuum.android.BuildConfig
 import com.continuum.android.protocol.ContinuumProtocol
+import com.continuum.android.service.PermissionHelpers
 import com.continuum.android.session.ContinuumViewModel
 import com.continuum.android.ui.theme.ContinuumTheme
 
 @Composable
 fun SettingsScreen(viewModel: ContinuumViewModel) {
     val c = ContinuumTheme.colors
+    val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsState()
+    val ignoringBattery = remember { PermissionHelpers.isIgnoringBatteryOptimizations(context) }
 
     var manualHost by remember { mutableStateOf(prefs.pairedPC?.host ?: "") }
     var manualPort by remember { mutableStateOf((prefs.pairedPC?.port ?: ContinuumProtocol.DEFAULT_PORT).toString()) }
@@ -140,6 +144,39 @@ fun SettingsScreen(viewModel: ContinuumViewModel) {
         item {
             SectionGroup("BEHAVIOR") {
                 Column {
+                    ToggleRow(
+                        title = "24/7 Background Service",
+                        subtitle = "Keep notifications, SMS, photos & transfers active when app is closed",
+                        checked = prefs.persistentServiceEnabled,
+                        onCheckedChange = { viewModel.setPersistentService(it) }
+                    )
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 16.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Battery Optimization", style = MaterialTheme.typography.titleMedium, color = c.primaryText)
+                            Text(
+                                if (ignoringBattery) "Unrestricted — ideal for 24/7 sync"
+                                else "Allow unrestricted background usage to prevent Doze disconnects",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (ignoringBattery) c.systemGreen else c.secondaryText
+                            )
+                        }
+                        if (!ignoringBattery) {
+                            OutlinedButton(
+                                onClick = { PermissionHelpers.requestIgnoreBatteryOptimizations(context) },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Unrestrict")
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 16.dp))
                     ToggleRow(
                         title = "Auto-Accept Incoming Files",
                         subtitle = "Save files from Windows straight to Downloads/Continuum",

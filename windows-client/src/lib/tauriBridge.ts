@@ -10,10 +10,16 @@ import type {
   ClipboardPayload,
   ConnectedDeviceStatus,
   DownloadedMediaResult,
+  MirrorState,
+  NotificationItem,
+  NotificationReplyResult,
   PairedDevicePublic,
   PairingCodeInfo,
   PhotoAssetDTO,
   RemoteStats,
+  SmsMessage,
+  SmsSendResult,
+  SmsThread,
   TransferRecord,
 } from "../types/continuum";
 
@@ -75,6 +81,17 @@ function buildPreviewBootstrap(): BootstrapState {
         delivered: true,
       },
     ],
+    notifications: [],
+    smsThreads: [],
+    mirrorState: {
+      active: false,
+      width: 0,
+      height: 0,
+      fps: 0,
+      touchControlReady: false,
+      needsPermission: false,
+      error: null,
+    },
     remoteStats: {
       totalEvents: 0,
       cursorMoves: 0,
@@ -305,6 +322,112 @@ export const continuumApi = {
     return invoke<void>("clear_chat_history");
   },
 
+  async getNotifications(): Promise<NotificationItem[]> {
+    if (!isTauriRuntime()) return structuredClone(previewState.notifications);
+    return invoke<NotificationItem[]>("get_notifications");
+  },
+
+  async replyNotification(key: string, replyText: string): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      throw new Error("Connect an Android device in the desktop app to reply to notifications.");
+    }
+    return invoke<boolean>("reply_notification", { key, replyText });
+  },
+
+  async dismissNotification(key: string): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      previewState.notifications = previewState.notifications.filter((n) => n.key !== key);
+      return true;
+    }
+    return invoke<boolean>("dismiss_notification", { key });
+  },
+
+  async requestNotificationsSync(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("request_notifications_sync");
+  },
+
+  async getSmsThreads(): Promise<SmsThread[]> {
+    if (!isTauriRuntime()) return structuredClone(previewState.smsThreads);
+    return invoke<SmsThread[]>("get_sms_threads");
+  },
+
+  async getSmsMessages(threadId: string): Promise<SmsMessage[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<SmsMessage[]>("get_sms_messages", { threadId });
+  },
+
+  async requestSmsThreads(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("request_sms_threads");
+  },
+
+  async requestSmsMessages(threadId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("request_sms_messages", { threadId });
+  },
+
+  async sendSms(address: string, body: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("Connect an Android device in the desktop app to send SMS.");
+    }
+    return invoke<string>("send_sms", { address, body });
+  },
+
+  async getMirrorState(): Promise<MirrorState> {
+    if (!isTauriRuntime()) return structuredClone(previewState.mirrorState);
+    return invoke<MirrorState>("get_mirror_state");
+  },
+
+  async startScreenMirror(opts?: {
+    maxWidth?: number;
+    fps?: number;
+    quality?: number;
+  }): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      throw new Error("Connect an Android device in the desktop app to mirror its screen.");
+    }
+    return invoke<boolean>("start_screen_mirror", {
+      maxWidth: opts?.maxWidth ?? 540,
+      fps: opts?.fps ?? 15,
+      quality: opts?.quality ?? 65,
+    });
+  },
+
+  async stopScreenMirror(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("stop_screen_mirror");
+  },
+
+  async sendMirrorTouch(params: {
+    action: "tap" | "longPress" | "swipe";
+    x: number;
+    y: number;
+    endX?: number;
+    endY?: number;
+    durationMs?: number;
+  }): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("send_mirror_touch", {
+      action: params.action,
+      x: params.x,
+      y: params.y,
+      endX: params.endX ?? null,
+      endY: params.endY ?? null,
+      durationMs: params.durationMs ?? null,
+    });
+  },
+
+  async sendMirrorKey(action: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("send_mirror_key", { action });
+  },
+
+  async sendMirrorText(text: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("send_mirror_text", { text });
+  },
+
   async subscribeEvents(handlers: {
     onDeviceStatus: (dev: ConnectedDeviceStatus | null) => void;
     onPairingUpdated: (info: PairingCodeInfo) => void;
@@ -313,6 +436,13 @@ export const continuumApi = {
     onClipboardUpdated: (payload: ClipboardPayload) => void;
     onChatMessage: (msg: ChatMessage) => void;
     onChatAck: (messageId: string) => void;
+    onNotificationsUpdated: (items: NotificationItem[]) => void;
+    onNotificationReplyResult: (res: NotificationReplyResult) => void;
+    onSmsThreads: (threads: SmsThread[]) => void;
+    onSmsMessages: (payload: { threadId: string; messages: SmsMessage[] }) => void;
+    onSmsReceived: (msg: SmsMessage) => void;
+    onSmsSendResult: (res: SmsSendResult) => void;
+    onMirrorState: (state: MirrorState) => void;
     onActivity: (item: ActivityItem) => void;
     onSettingsUpdated: (settings: AppSettings) => void;
     onRemoteStats: (stats: RemoteStats) => void;
@@ -341,6 +471,21 @@ export const continuumApi = {
       listen<{ messageId: string }>("continuum://chat-ack", (e) =>
         handlers.onChatAck(e.payload.messageId)
       ),
+      listen<NotificationItem[]>("continuum://notifications-updated", (e) =>
+        handlers.onNotificationsUpdated(e.payload)
+      ),
+      listen<NotificationReplyResult>("continuum://notification-reply-result", (e) =>
+        handlers.onNotificationReplyResult(e.payload)
+      ),
+      listen<SmsThread[]>("continuum://sms-threads", (e) => handlers.onSmsThreads(e.payload)),
+      listen<{ threadId: string; messages: SmsMessage[] }>("continuum://sms-messages", (e) =>
+        handlers.onSmsMessages(e.payload)
+      ),
+      listen<SmsMessage>("continuum://sms-received", (e) => handlers.onSmsReceived(e.payload)),
+      listen<SmsSendResult>("continuum://sms-send-result", (e) =>
+        handlers.onSmsSendResult(e.payload)
+      ),
+      listen<MirrorState>("continuum://mirror-state", (e) => handlers.onMirrorState(e.payload)),
       listen<ActivityItem>("continuum://activity", (e) => handlers.onActivity(e.payload)),
       listen<AppSettings>("continuum://settings-updated", (e) =>
         handlers.onSettingsUpdated(e.payload)

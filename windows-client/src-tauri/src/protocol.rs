@@ -92,6 +92,8 @@ pub struct ConnectedDeviceStatus {
     pub rtt_ms: Option<u64>,
     pub peer_ip: String,
     pub connected_at: String,
+    #[serde(default)]
+    pub capabilities: Option<AndroidCapabilities>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,6 +350,95 @@ pub struct ChatMessagesResponse {
     pub messages: Vec<ChatMessage>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidCapabilities {
+    #[serde(default)]
+    pub notifications: bool,
+    #[serde(default)]
+    pub sms: bool,
+    #[serde(default)]
+    pub screen_mirror: bool,
+    #[serde(default)]
+    pub remote_touch: bool,
+    #[serde(default)]
+    pub foreground_service: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationItem {
+    pub key: String,
+    pub package_name: String,
+    pub app_name: String,
+    pub title: String,
+    pub text: String,
+    #[serde(default)]
+    pub sub_text: Option<String>,
+    pub timestamp: u64,
+    #[serde(default)]
+    pub can_reply: bool,
+    #[serde(default)]
+    pub reply_label: Option<String>,
+    #[serde(default)]
+    pub icon_base64: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub is_ongoing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsThread {
+    pub thread_id: String,
+    pub address: String,
+    #[serde(default)]
+    pub contact_name: Option<String>,
+    pub snippet: String,
+    pub timestamp: u64,
+    #[serde(default)]
+    pub unread_count: u32,
+    #[serde(default)]
+    pub message_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub address: String,
+    #[serde(default)]
+    pub contact_name: Option<String>,
+    pub body: String,
+    pub timestamp: u64,
+    pub direction: String, // "incoming" | "outgoing"
+    #[serde(default)]
+    pub status: String, // "received" | "sending" | "sent" | "failed"
+    #[serde(default)]
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorState {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub fps: u32,
+    #[serde(default)]
+    pub touch_control_ready: bool,
+    #[serde(default)]
+    pub needs_permission: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapState {
@@ -364,6 +455,9 @@ pub struct BootstrapState {
     pub activities: Vec<ActivityItem>,
     pub last_clipboard: Option<ClipboardPayload>,
     pub chat_messages: Vec<ChatMessage>,
+    pub notifications: Vec<NotificationItem>,
+    pub sms_threads: Vec<SmsThread>,
+    pub mirror_state: MirrorState,
     pub remote_stats: RemoteStats,
 }
 
@@ -391,6 +485,8 @@ pub enum WsMessage {
         media_port: Option<u16>,
         #[serde(default)]
         media_server_active: bool,
+        #[serde(default)]
+        capabilities: Option<AndroidCapabilities>,
     },
     #[serde(rename_all = "camelCase")]
     DeviceStatus {
@@ -400,6 +496,8 @@ pub enum WsMessage {
         media_port: Option<u16>,
         #[serde(default)]
         media_server_active: bool,
+        #[serde(default)]
+        capabilities: Option<AndroidCapabilities>,
     },
     #[serde(rename_all = "camelCase")]
     ClipboardSync {
@@ -482,6 +580,121 @@ pub enum WsMessage {
     ChatAck {
         message_id: String,
         delivered_at: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationSync {
+        notifications: Vec<NotificationItem>,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationPosted {
+        notification: NotificationItem,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationRemoved {
+        key: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationReply {
+        key: String,
+        reply_text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationReplyResult {
+        key: String,
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    NotificationDismiss {
+        key: String,
+    },
+    NotificationRequestSync,
+    #[serde(rename_all = "camelCase")]
+    SmsRequestThreads {
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SmsThreads {
+        threads: Vec<SmsThread>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SmsRequestMessages {
+        thread_id: String,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SmsMessages {
+        thread_id: String,
+        messages: Vec<SmsMessage>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SmsSend {
+        request_id: String,
+        address: String,
+        body: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SmsSendResult {
+        request_id: String,
+        address: String,
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        message: Option<SmsMessage>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SmsReceived {
+        message: SmsMessage,
+    },
+    #[serde(rename_all = "camelCase")]
+    MirrorStart {
+        #[serde(default)]
+        max_width: Option<u32>,
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        quality: Option<u32>,
+    },
+    MirrorStop,
+    #[serde(rename_all = "camelCase")]
+    MirrorState {
+        active: bool,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        fps: u32,
+        #[serde(default)]
+        touch_control_ready: bool,
+        #[serde(default)]
+        needs_permission: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    MirrorTouch {
+        action: String,
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        end_x: Option<f64>,
+        #[serde(default)]
+        end_y: Option<f64>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    MirrorKey {
+        action: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    MirrorText {
+        text: String,
     },
 }
 
@@ -616,15 +829,29 @@ mod tests {
             battery_state: "charging".into(),
             media_port: Some(50123),
             media_server_active: true,
+            capabilities: Some(AndroidCapabilities {
+                notifications: true,
+                sms: true,
+                screen_mirror: true,
+                remote_touch: true,
+                foreground_service: true,
+            }),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains("\"type\":\"deviceHello\""));
         assert!(json.contains("\"mediaPort\":50123"));
+        assert!(json.contains("\"screenMirror\":true"));
         let decoded: WsMessage = serde_json::from_str(&json).unwrap();
         match decoded {
-            WsMessage::DeviceHello { battery_level, platform, .. } => {
+            WsMessage::DeviceHello {
+                battery_level,
+                platform,
+                capabilities,
+                ..
+            } => {
                 assert_eq!(battery_level, 84);
                 assert_eq!(platform.as_deref(), Some("ios"));
+                assert!(capabilities.unwrap().notifications);
             }
             _ => panic!("unexpected variant"),
         }
@@ -664,5 +891,66 @@ mod tests {
         let ack_json = serde_json::to_string(&ack).unwrap();
         assert!(ack_json.contains("\"type\":\"chatAck\""));
         assert!(ack_json.contains("\"messageId\":\"m-1\""));
+
+        let notif = WsMessage::NotificationPosted {
+            notification: NotificationItem {
+                key: "0|com.whatsapp|1|null|100".into(),
+                package_name: "com.whatsapp".into(),
+                app_name: "WhatsApp".into(),
+                title: "Alex".into(),
+                text: "On my way".into(),
+                sub_text: Some("Messages".into()),
+                timestamp: 1766830000200,
+                can_reply: true,
+                reply_label: Some("Reply".into()),
+                icon_base64: None,
+                category: Some("msg".into()),
+                is_ongoing: false,
+            },
+        };
+        let notif_json = serde_json::to_string(&notif).unwrap();
+        assert!(notif_json.contains("\"type\":\"notificationPosted\""));
+        assert!(notif_json.contains("\"canReply\":true"));
+        let decoded_notif: WsMessage = serde_json::from_str(&notif_json).unwrap();
+        assert!(matches!(decoded_notif, WsMessage::NotificationPosted { .. }));
+
+        let sms = WsMessage::SmsSend {
+            request_id: "req-1".into(),
+            address: "+15551234567".into(),
+            body: "Hello SMS".into(),
+        };
+        let sms_json = serde_json::to_string(&sms).unwrap();
+        assert!(sms_json.contains("\"type\":\"smsSend\""));
+        assert!(sms_json.contains("\"requestId\":\"req-1\""));
+        let decoded_sms: WsMessage = serde_json::from_str(&sms_json).unwrap();
+        assert!(matches!(decoded_sms, WsMessage::SmsSend { .. }));
+
+        let touch = WsMessage::MirrorTouch {
+            action: "swipe".into(),
+            x: 0.5,
+            y: 0.8,
+            end_x: Some(0.5),
+            end_y: Some(0.2),
+            duration_ms: Some(250),
+        };
+        let touch_json = serde_json::to_string(&touch).unwrap();
+        assert!(touch_json.contains("\"type\":\"mirrorTouch\""));
+        assert!(touch_json.contains("\"endY\":0.2"));
+        let decoded_touch: WsMessage = serde_json::from_str(&touch_json).unwrap();
+        assert!(matches!(decoded_touch, WsMessage::MirrorTouch { .. }));
+
+        let state_msg = WsMessage::MirrorState {
+            active: true,
+            width: 540,
+            height: 1200,
+            fps: 15,
+            touch_control_ready: true,
+            needs_permission: false,
+            error: None,
+        };
+        let state_json = serde_json::to_string(&state_msg).unwrap();
+        assert!(state_json.contains("\"touchControlReady\":true"));
+        let decoded_state: WsMessage = serde_json::from_str(&state_json).unwrap();
+        assert!(matches!(decoded_state, WsMessage::MirrorState { .. }));
     }
 }

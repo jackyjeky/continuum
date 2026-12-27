@@ -1,4 +1,82 @@
-export type NavSection = "overview" | "chat" | "photos" | "transfers" | "remote" | "settings";
+export type NavSection =
+  | "overview"
+  | "notifications"
+  | "sms"
+  | "chat"
+  | "mirror"
+  | "photos"
+  | "transfers"
+  | "remote"
+  | "settings";
+
+export interface AndroidCapabilities {
+  notifications: boolean;
+  sms: boolean;
+  screenMirror: boolean;
+  remoteTouch: boolean;
+  foregroundService: boolean;
+}
+
+export interface NotificationItem {
+  key: string;
+  packageName: string;
+  appName: string;
+  title: string;
+  text: string;
+  subText?: string | null;
+  timestamp: number;
+  canReply: boolean;
+  replyLabel?: string | null;
+  iconBase64?: string | null;
+  category?: string | null;
+  isOngoing: boolean;
+}
+
+export interface NotificationReplyResult {
+  key: string;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface SmsThread {
+  threadId: string;
+  address: string;
+  contactName?: string | null;
+  snippet: string;
+  timestamp: number;
+  unreadCount: number;
+  messageCount: number;
+}
+
+export interface SmsMessage {
+  id: string;
+  threadId: string;
+  address: string;
+  contactName?: string | null;
+  body: string;
+  timestamp: number;
+  direction: "incoming" | "outgoing" | string;
+  status: string;
+  read: boolean;
+}
+
+export interface SmsSendResult {
+  requestId: string;
+  address: string;
+  ok: boolean;
+  error?: string | null;
+  message?: SmsMessage | null;
+}
+
+export interface MirrorState {
+  active: boolean;
+  width: number;
+  height: number;
+  fps: number;
+  touchControlReady: boolean;
+  needsPermission: boolean;
+  error?: string | null;
+}
 
 export interface AppSettings {
   pcName: string;
@@ -48,6 +126,7 @@ export interface ConnectedDeviceStatus {
   rttMs: number | null;
   peerIp: string;
   connectedAt: string;
+  capabilities?: AndroidCapabilities | null;
 }
 
 export interface TransferRecord {
@@ -98,7 +177,18 @@ export interface ChatMessage {
 
 export interface ActivityItem {
   id: string;
-  kind: "pair" | "clipboard" | "url" | "transfer" | "photo" | "remote" | "system" | "chat";
+  kind:
+    | "pair"
+    | "clipboard"
+    | "url"
+    | "transfer"
+    | "photo"
+    | "remote"
+    | "system"
+    | "chat"
+    | "notification"
+    | "sms"
+    | "mirror";
   title: string;
   detail: string;
   timestamp: string;
@@ -169,5 +259,8 @@ export interface BootstrapState {
   activities: ActivityItem[];
   lastClipboard: ClipboardPayload | null;
   chatMessages: ChatMessage[];
+  notifications: NotificationItem[];
+  smsThreads: SmsThread[];
+  mirrorState: MirrorState;
   remoteStats: RemoteStats;
 }

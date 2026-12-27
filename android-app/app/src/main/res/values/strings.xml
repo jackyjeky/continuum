@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Continuum</string>
+    <string name="accessibility_service_description">Allows Continuum on your paired Windows PC to perform taps, swipes, navigation buttons, and text typing while screen mirroring is active over local Wi-Fi.</string>
 </resources>

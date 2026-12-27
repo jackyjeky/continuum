@@ -265,6 +265,119 @@ File attachments reuse the existing chunked/single-shot transfer upload and `/ap
 
 ---
 
+## 5.2 Android Phone Link Parity Extension (v1.2, Backward-Compatible)
+
+Android companions may advertise optional runtime capabilities on `deviceHello` and `deviceStatus`:
+
+```json
+"capabilities": {
+  "notifications": true,
+  "sms": true,
+  "screenMirror": true,
+  "remoteTouch": true,
+  "foregroundService": true
+}
+```
+
+### Notification Sync & Inline Reply (`NotificationListenerService` + `RemoteInput`)
+
+| `type` | Direction | Fields |
+| :--- | :--- | :--- |
+| `notificationSync` | Android → PC | `notifications: NotificationItem[]` |
+| `notificationPosted` | Android → PC | `notification: NotificationItem` |
+| `notificationRemoved` | Android → PC | `key: string` |
+| `notificationReply` | PC → Android | `key: string`, `replyText: string` |
+| `notificationReplyResult` | Android → PC | `key: string`, `ok: bool`, `error?: string` |
+| `notificationDismiss` | PC → Android | `key: string` |
+| `notificationRequestSync` | PC → Android | *(none)* |
+
+`NotificationItem`:
+```json
+{
+  "key": "0|com.whatsapp|1234|null|10291",
+  "packageName": "com.whatsapp",
+  "appName": "WhatsApp",
+  "title": "Alex",
+  "text": "Are we still meeting at 6?",
+  "subText": "Messages",
+  "timestamp": 1766830000000,
+  "canReply": true,
+  "replyLabel": "Reply",
+  "iconBase64": "<optional 48x48 PNG base64>",
+  "category": "msg",
+  "isOngoing": false
+}
+```
+
+### SMS Inbox & Sender (`Telephony` + `SmsManager`)
+
+| `type` | Direction | Fields |
+| :--- | :--- | :--- |
+| `smsRequestThreads` | PC → Android | `limit?: u32` |
+| `smsThreads` | Android → PC | `threads: SmsThread[]` |
+| `smsRequestMessages` | PC → Android | `threadId: string`, `limit?: u32` |
+| `smsMessages` | Android → PC | `threadId: string`, `messages: SmsMessage[]` |
+| `smsSend` | PC → Android | `requestId: string`, `address: string`, `body: string` |
+| `smsSendResult` | Android → PC | `requestId: string`, `address: string`, `ok: bool`, `error?: string`, `message?: SmsMessage` |
+| `smsReceived` | Android → PC | `message: SmsMessage` |
+
+`SmsThread`:
+```json
+{
+  "threadId": "42",
+  "address": "+15551234567",
+  "contactName": "Mom",
+  "snippet": "On my way!",
+  "timestamp": 1766830000000,
+  "unreadCount": 1,
+  "messageCount": 18
+}
+```
+
+`SmsMessage`:
+```json
+{
+  "id": "1091",
+  "threadId": "42",
+  "address": "+15551234567",
+  "contactName": "Mom",
+  "body": "On my way!",
+  "timestamp": 1766830000000,
+  "direction": "incoming",   // "incoming" | "outgoing"
+  "status": "received",      // "received" | "sending" | "sent" | "failed"
+  "read": false
+}
+```
+
+### Screen Mirroring & Remote Touch Control (`MediaProjection` + `AccessibilityService`)
+
+Control messages over JSON WebSocket (`/api/v1/ws`):
+
+| `type` | Direction | Fields |
+| :--- | :--- | :--- |
+| `mirrorStart` | PC → Android | `maxWidth?: u32`, `fps?: u32`, `quality?: u32` |
+| `mirrorStop` | PC → Android | *(none)* |
+| `mirrorState` | Android → PC | `active: bool`, `width: u32`, `height: u32`, `fps: u32`, `touchControlReady: bool`, `needsPermission: bool`, `error?: string` |
+| `mirrorTouch` | PC → Android | `action` (`tap`/`longPress`/`swipe`), `x: f64`, `y: f64` (`0.0..1.0` normalized), `endX?: f64`, `endY?: f64`, `durationMs?: u64` |
+| `mirrorKey` | PC → Android | `action` (`back`/`home`/`recents`/`notifications`/`quickSettings`/`lockScreen`/`enter`/`backspace`) |
+| `mirrorText` | PC → Android | `text: string` |
+
+Binary video frame format over `/api/v1/ws` (Android → PC):
+```text
+Offset  Size  Field
+0       4     ASCII magic "CMIR" (0x43, 0x4D, 0x49, 0x52)
+4       2     Frame width  (u16 big-endian)
+6       2     Frame height (u16 big-endian)
+8       2     Rotation deg (u16 big-endian: 0, 90, 180, 270)
+10      N     Raw JPEG payload bytes
+```
+
+Localhost Windows proxy routes (authenticated via `localProxyToken` or paired Bearer token):
+- `GET /api/v1/mirror/stream` — `multipart/x-mixed-replace; boundary=continuumframe` live MJPEG stream for the Tauri WebView.
+- `GET /api/v1/mirror/snapshot` — Latest single frame as `image/jpeg` (`200 OK`), or `204 No Content` when inactive.
+
+---
+
 ## 6. Security Properties Summary
 
 1. **Zero Cloud Relay:** Traffic never leaves the local subnet; no third-party servers or accounts.

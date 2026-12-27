@@ -402,3 +402,196 @@ pub async fn clear_chat_history(state: State<'_, AppState>) -> Result<(), String
     state.clear_chat_messages().await;
     Ok(())
 }
+
+#[tauri::command]
+pub async fn get_notifications(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::protocol::NotificationItem>, String> {
+    Ok(state.notifications.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn reply_notification(
+    state: State<'_, AppState>,
+    key: String,
+    reply_text: String,
+) -> Result<bool, String> {
+    let trimmed = reply_text.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Reply cannot be empty".to_string());
+    }
+    let sent = state
+        .send_ws(WsMessage::NotificationReply {
+            key,
+            reply_text: trimmed.clone(),
+        })
+        .await;
+    if !sent {
+        return Err("Android device is not connected.".to_string());
+    }
+    state
+        .record_activity("notification", "Replied to phone notification", &trimmed)
+        .await;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn dismiss_notification(state: State<'_, AppState>, key: String) -> Result<bool, String> {
+    let updated = state.remove_notification(&key).await;
+    state.emit_event("continuum://notifications-updated", updated);
+    let sent = state.send_ws(WsMessage::NotificationDismiss { key }).await;
+    Ok(sent)
+}
+
+#[tauri::command]
+pub async fn request_notifications_sync(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.send_ws(WsMessage::NotificationRequestSync).await)
+}
+
+#[tauri::command]
+pub async fn get_sms_threads(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::protocol::SmsThread>, String> {
+    Ok(state.sms_threads.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn get_sms_messages(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<Vec<crate::protocol::SmsMessage>, String> {
+    Ok(state
+        .sms_messages
+        .read()
+        .await
+        .get(&thread_id)
+        .cloned()
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn request_sms_threads(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state
+        .send_ws(WsMessage::SmsRequestThreads { limit: Some(50) })
+        .await)
+}
+
+#[tauri::command]
+pub async fn request_sms_messages(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<bool, String> {
+    Ok(state
+        .send_ws(WsMessage::SmsRequestMessages {
+            thread_id,
+            limit: Some(80),
+        })
+        .await)
+}
+
+#[tauri::command]
+pub async fn send_sms(
+    state: State<'_, AppState>,
+    address: String,
+    body: String,
+) -> Result<String, String> {
+    let clean_addr = address.trim().to_string();
+    let clean_body = body.trim().to_string();
+    if clean_addr.is_empty() {
+        return Err("Recipient phone number is required.".to_string());
+    }
+    if clean_body.is_empty() {
+        return Err("SMS message body cannot be empty.".to_string());
+    }
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let sent = state
+        .send_ws(WsMessage::SmsSend {
+            request_id: request_id.clone(),
+            address: clean_addr.clone(),
+            body: clean_body.clone(),
+        })
+        .await;
+    if !sent {
+        return Err("Android device is not connected.".to_string());
+    }
+    state
+        .record_activity("sms", &format!("Sending SMS to {clean_addr}"), &clean_body)
+        .await;
+    Ok(request_id)
+}
+
+#[tauri::command]
+pub async fn get_mirror_state(
+    state: State<'_, AppState>,
+) -> Result<crate::protocol::MirrorState, String> {
+    Ok(state.mirror_state.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn start_screen_mirror(
+    state: State<'_, AppState>,
+    max_width: Option<u32>,
+    fps: Option<u32>,
+    quality: Option<u32>,
+) -> Result<bool, String> {
+    let sent = state
+        .send_ws(WsMessage::MirrorStart {
+            max_width,
+            fps,
+            quality,
+        })
+        .await;
+    if !sent {
+        return Err("Android device is not connected.".to_string());
+    }
+    state
+        .record_activity("mirror", "Requested Android screen mirror", "Waiting for device stream")
+        .await;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn stop_screen_mirror(state: State<'_, AppState>) -> Result<bool, String> {
+    let sent = state.send_ws(WsMessage::MirrorStop).await;
+    state.reset_mirror_session().await;
+    Ok(sent)
+}
+
+#[tauri::command]
+pub async fn send_mirror_touch(
+    state: State<'_, AppState>,
+    action: String,
+    x: f64,
+    y: f64,
+    end_x: Option<f64>,
+    end_y: Option<f64>,
+    duration_ms: Option<u64>,
+) -> Result<bool, String> {
+    let clamped_x = x.clamp(0.0, 1.0);
+    let clamped_y = y.clamp(0.0, 1.0);
+    let clamped_end_x = end_x.map(|v| v.clamp(0.0, 1.0));
+    let clamped_end_y = end_y.map(|v| v.clamp(0.0, 1.0));
+    Ok(state
+        .send_ws(WsMessage::MirrorTouch {
+            action,
+            x: clamped_x,
+            y: clamped_y,
+            end_x: clamped_end_x,
+            end_y: clamped_end_y,
+            duration_ms,
+        })
+        .await)
+}
+
+#[tauri::command]
+pub async fn send_mirror_key(state: State<'_, AppState>, action: String) -> Result<bool, String> {
+    Ok(state.send_ws(WsMessage::MirrorKey { action }).await)
+}
+
+#[tauri::command]
+pub async fn send_mirror_text(state: State<'_, AppState>, text: String) -> Result<bool, String> {
+    if text.is_empty() {
+        return Ok(false);
+    }
+    Ok(state.send_ws(WsMessage::MirrorText { text }).await)
+}

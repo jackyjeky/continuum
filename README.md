@@ -64,7 +64,11 @@ flowchart LR
 | :--- | :--- |
 | **Zero-Config Discovery & Pairing** | Bonjour / mDNS / Android `NsdManager` (`_continuum._tcp`) auto-discovery + scannable QR code or 6-digit PIN handshake (5-min TTL, constant-time compare, 5-attempt rate limit). |
 | **Quick Chat (Local Offline Messaging)** | iMessage-style **Messages** tab across Windows, iOS, and Android with clickable URLs, inline image/file attachments (reusing chunked transfer endpoints), delivery acks, history sync on connect, local persistence, and one-tap Copy / Save actions. |
-| **Direct Photo, Video & Live Photo Explorer** | Browse iOS Smart/User Albums (`PhotoKit`) or Android buckets (`MediaStore`) directly over LAN while the companion app is open — **no 2,000-photo limit, no iCloud needed**, with inline Live Photo `.MOV` playback on iOS. |
+| **Android Notification Sync & Inline Reply** | Live `NotificationListenerService` streaming with app filter pills, app icons, dismiss-on-phone, and `RemoteInput` replies for WhatsApp, Instagram, Telegram, and more directly from Windows **Notifications**. |
+| **Android SMS Inbox & Sender** | Read & search `Telephony` conversations, receive live incoming texts via `BroadcastReceiver` + `ContentObserver`, and send single/multipart SMS via `SmsManager` from Windows **SMS**. |
+| **Android Screen Mirroring & Remote Touch** | Live `MediaProjection` binary (`CMIR`) → local MJPEG stream in Windows **Mirror** with `AccessibilityService` click, long-press, drag/scroll-to-swipe, global nav actions (`Back`, `Home`, `Recents`, `Shade`, `Lock`), and focused text typing. |
+| **24/7 Persistent Foreground Service** | `START_STICKY` Android service (`dataSync` + dynamic `mediaProjection` promotion) with `BOOT_COMPLETED` auto-restart keeps notifications, SMS, photos, and transfers online in the background. |
+| **Direct Photo, Video & Live Photo Explorer** | Browse iOS Smart/User Albums (`PhotoKit`) or Android buckets (`MediaStore`) directly over LAN — **no 2,000-photo limit, no iCloud needed**, with inline Live Photo `.MOV` playback on iOS. |
 | **AirDrop-Style File & Folder Transfer** | Bi-directional drag-and-drop canvas, automatic folder-to-`.zip` archiving, resumable **4 MiB chunked HTTP streaming** with SHA-256 verification, radial progress rings, live MB/s + ETA, plus native **iOS Share Sheet Extension** and **Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`** share targets. |
 | **Universal Clipboard & URL Handoff** | Two-way text & PNG image clipboard sync with echo suppression, plus `Open URL on Windows` via **iOS `AppIntents`** (Shortcuts / Action Button / Back Tap) and **Android Share Sheet**. |
 | **PC Remote Trackpad, Keyboard & Media** | Low-latency WebSocket trackpad (1-finger move/tap, 2-finger right-click/scroll, drag lock, haptics), inline keyboard + modifier keys, Windows media/volume controls, and safety-gated Lock/Sleep controls. |
@@ -82,10 +86,11 @@ Apple's iOS sandbox restricts third-party apps from remote touch injection, read
 continuum/
 ├── docs/
 │   ├── BENCHMARK_PARITY.md       # Microsoft Phone Link (Android vs iOS) benchmark & parity matrix
-│   └── PROTOCOL.md               # v1.1 REST, WebSocket, Quick Chat, mDNS & Media Server spec
+│   └── PROTOCOL.md               # v1.2 REST, WebSocket, Quick Chat, Notif, SMS, CMIR Mirror spec
 ├── windows-client/
 │   ├── src/                      # React 19 + TypeScript + Tailwind v4 + Framer Motion (Apple HIG UI)
-│   └── src-tauri/                # Tauri v2 + Rust (Axum 0.8, mdns-sd, enigo, arboard, zip, reqwest)
+│   │                             # incl. NotificationsView, SmsView, MirrorView, ChatView
+│   └── src-tauri/                # Tauri v2 + Rust (Axum 0.8, MJPEG stream, mdns-sd, enigo, arboard)
 ├── ios-app/
 │   ├── project.yml               # XcodeGen manifest (Main App + Share Sheet Extension)
 │   ├── Shared/                   # Protocol models, App Group store, BonjourBrowser, HTTP client
@@ -93,8 +98,8 @@ continuum/
 │   └── ContinuumShareExtension/  # Native iOS Share Sheet Extension
 ├── android-app/
 │   ├── gradlew                   # Gradle 8.9 wrapper
-│   └── app/                      # Kotlin + Jetpack Compose + Material 3 (NsdManager, MediaStore,
-│                                 # embedded HTTP media server, CameraX/ZXing QR, Quick Chat)
+│   └── app/                      # Kotlin + Jetpack Compose + Material 3 (NotificationListener,
+│                                 # SmsRepository, MediaProjection, Accessibility, 24/7 FGS, MediaStore)
 └── .github/workflows/
     └── build.yml                 # Builds Windows .exe/.msi + unsigned iOS .ipa + Android .apk
 ```

@@ -30,14 +30,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPasteGo
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,12 +68,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.continuum.android.protocol.DiscoveredPC
+import com.continuum.android.service.PermissionHelpers
 import com.continuum.android.session.ConnectionStatus
 import com.continuum.android.session.ContinuumViewModel
 import com.continuum.android.ui.theme.ContinuumTheme
@@ -76,11 +84,14 @@ import com.continuum.android.ui.theme.ContinuumTheme
 @Composable
 fun ConnectScreen(viewModel: ContinuumViewModel) {
     val c = ContinuumTheme.colors
+    val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsState()
     val status by viewModel.connectionStatus.collectAsState()
     val rttMs by viewModel.rttMs.collectAsState()
     val mediaPort by viewModel.mediaServerPort.collectAsState()
     val mediaGranted by viewModel.mediaPermissionGranted.collectAsState()
+    val caps by viewModel.capabilities.collectAsState()
+    val mirrorState by viewModel.mirrorState.collectAsState()
     val pcs by viewModel.discoveredPCs.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
     val isPairing by viewModel.isPairing.collectAsState()
@@ -95,6 +106,13 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshMediaPermissionAndServer()
+    }
+
+    val smsPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshCapabilities()
+        viewModel.syncSmsThreads()
     }
 
     LazyColumn(
@@ -270,6 +288,88 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                         }
                     } else if (mediaPort != null) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.systemGreen)
+                    }
+                }
+            }
+        }
+
+        // Phone Link Services (v1.2)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "PHONE LINK SERVICES",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.secondaryText,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = c.surface,
+                    border = ContinuumTheme.hairlineBorder(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        ServiceStatusRow(
+                            icon = Icons.Rounded.PowerSettingsNew,
+                            title = "24/7 Background Service",
+                            subtitle = if (prefs.persistentServiceEnabled) "Active — keeps alerts, SMS & photos live" else "Off — runs only while open",
+                            ready = prefs.persistentServiceEnabled,
+                            actionLabel = if (prefs.persistentServiceEnabled) "Disable" else "Enable",
+                            onAction = { viewModel.setPersistentService(!prefs.persistentServiceEnabled) }
+                        )
+                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                        ServiceStatusRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "Notification Sync & Reply",
+                            subtitle = if (caps.notifications) "Streaming alerts & RemoteInput replies" else "Grant Notification Access",
+                            ready = caps.notifications,
+                            actionLabel = if (caps.notifications) "Manage" else "Enable",
+                            onAction = { PermissionHelpers.openNotificationListenerSettings(context) }
+                        )
+                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                        ServiceStatusRow(
+                            icon = Icons.Rounded.Sms,
+                            title = "SMS Inbox & Sender",
+                            subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
+                            ready = caps.sms,
+                            actionLabel = if (caps.sms) "Sync" else "Allow",
+                            onAction = {
+                                if (caps.sms) {
+                                    viewModel.syncSmsThreads()
+                                    viewModel.showBanner("SMS threads synced")
+                                } else {
+                                    smsPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_SMS,
+                                            Manifest.permission.SEND_SMS,
+                                            Manifest.permission.RECEIVE_SMS,
+                                            Manifest.permission.READ_CONTACTS
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                        ServiceStatusRow(
+                            icon = Icons.Rounded.ScreenShare,
+                            title = "Screen Mirroring",
+                            subtitle = if (mirrorState.active) "Streaming ${mirrorState.width}×${mirrorState.height} live" else "Share screen over LAN via MediaProjection",
+                            ready = mirrorState.active,
+                            actionLabel = if (mirrorState.active) "Stop" else "Start",
+                            onAction = {
+                                if (mirrorState.active) viewModel.stopMirror()
+                                else viewModel.requestStartMirror()
+                            }
+                        )
+                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                        ServiceStatusRow(
+                            icon = Icons.Rounded.AccessibilityNew,
+                            title = "Remote Touch Control",
+                            subtitle = if (caps.remoteTouch) "Accessibility gestures & typing ready" else "Enable Continuum Touch Control",
+                            ready = caps.remoteTouch,
+                            actionLabel = if (caps.remoteTouch) "Manage" else "Enable",
+                            onAction = { PermissionHelpers.openAccessibilitySettings(context) }
+                        )
                     }
                 }
             }
@@ -468,5 +568,46 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                 TextButton(onClick = { pinTarget = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ServiceStatusRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    ready: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    val c = ContinuumTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (ready) c.systemGreen.copy(alpha = 0.14f) else c.accentBlue.copy(alpha = 0.12f),
+            modifier = Modifier.size(36.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (ready) c.systemGreen else c.accentBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = c.primaryText)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = c.secondaryText)
+        }
+        TextButton(onClick = onAction) {
+            Text(actionLabel, color = if (ready) c.secondaryText else c.accentBlue)
+        }
     }
 }

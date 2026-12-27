@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -180,7 +180,7 @@ fun ChatScreen(viewModel: ContinuumViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.InsertDriveFile, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(18.dp))
                     Text(
                         meta.first,
                         style = MaterialTheme.typography.bodyMedium,
@@ -311,7 +311,7 @@ private fun ChatBubbleRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.InsertDriveFile,
+                                Icons.AutoMirrored.Rounded.InsertDriveFile,
                                 contentDescription = null,
                                 tint = textColor,
                                 modifier = Modifier.size(18.dp)

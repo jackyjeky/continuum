@@ -223,6 +223,106 @@ data class ChatMessage(
 data class ChatMessagesResponse(val messages: List<ChatMessage>)
 
 @Serializable
+data class AndroidCapabilities(
+    val notifications: Boolean = false,
+    val sms: Boolean = false,
+    val screenMirror: Boolean = false,
+    val remoteTouch: Boolean = false,
+    val foregroundService: Boolean = false
+)
+
+@Serializable
+data class NotificationItem(
+    val key: String,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val subText: String? = null,
+    val timestamp: Long,
+    val canReply: Boolean = false,
+    val replyLabel: String? = null,
+    val iconBase64: String? = null,
+    val category: String? = null,
+    val isOngoing: Boolean = false
+)
+
+@Serializable
+data class SmsThread(
+    val threadId: String,
+    val address: String,
+    val contactName: String? = null,
+    val snippet: String,
+    val timestamp: Long,
+    val unreadCount: Int = 0,
+    val messageCount: Int = 0
+)
+
+@Serializable
+data class SmsMessage(
+    val id: String,
+    val threadId: String,
+    val address: String,
+    val contactName: String? = null,
+    val body: String,
+    val timestamp: Long,
+    val direction: String, // "incoming" | "outgoing"
+    val status: String = "received",
+    val read: Boolean = false
+)
+
+@Serializable
+data class MirrorState(
+    val active: Boolean = false,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Int = 0,
+    val touchControlReady: Boolean = false,
+    val needsPermission: Boolean = false,
+    val error: String? = null
+)
+
+data class DecodedMirrorFrame(
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val jpeg: ByteArray
+)
+
+object MirrorFramePacket {
+    private val MAGIC = byteArrayOf(0x43, 0x4D, 0x49, 0x52) // "CMIR"
+    const val HEADER_SIZE = 10
+
+    fun encode(width: Int, height: Int, rotation: Int, jpeg: ByteArray): ByteArray {
+        val out = ByteArray(HEADER_SIZE + jpeg.size)
+        out[0] = MAGIC[0]
+        out[1] = MAGIC[1]
+        out[2] = MAGIC[2]
+        out[3] = MAGIC[3]
+        out[4] = ((width shr 8) and 0xFF).toByte()
+        out[5] = (width and 0xFF).toByte()
+        out[6] = ((height shr 8) and 0xFF).toByte()
+        out[7] = (height and 0xFF).toByte()
+        out[8] = ((rotation shr 8) and 0xFF).toByte()
+        out[9] = (rotation and 0xFF).toByte()
+        System.arraycopy(jpeg, 0, out, HEADER_SIZE, jpeg.size)
+        return out
+    }
+
+    fun decode(bytes: ByteArray): DecodedMirrorFrame? {
+        if (bytes.size <= HEADER_SIZE) return null
+        if (bytes[0] != MAGIC[0] || bytes[1] != MAGIC[1] || bytes[2] != MAGIC[2] || bytes[3] != MAGIC[3]) {
+            return null
+        }
+        val width = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+        val height = ((bytes[6].toInt() and 0xFF) shl 8) or (bytes[7].toInt() and 0xFF)
+        val rotation = ((bytes[8].toInt() and 0xFF) shl 8) or (bytes[9].toInt() and 0xFF)
+        val jpeg = bytes.copyOfRange(HEADER_SIZE, bytes.size)
+        return DecodedMirrorFrame(width = width, height = height, rotation = rotation, jpeg = jpeg)
+    }
+}
+
+@Serializable
 data class WsMessage(
     val type: String,
     val timestamp: Long? = null,
@@ -237,6 +337,7 @@ data class WsMessage(
     val batteryState: String? = null,
     val mediaPort: Int? = null,
     val mediaServerActive: Boolean? = null,
+    val capabilities: AndroidCapabilities? = null,
 
     // Clipboard
     val kind: String? = null,
@@ -273,7 +374,39 @@ data class WsMessage(
     val message: ChatMessage? = null,
     val messages: List<ChatMessage>? = null,
     val messageId: String? = null,
-    val deliveredAt: Long? = null
+    val deliveredAt: Long? = null,
+
+    // Notifications (v1.2)
+    val notifications: List<NotificationItem>? = null,
+    val notification: NotificationItem? = null,
+    val replyText: String? = null,
+    val ok: Boolean? = null,
+    val error: String? = null,
+
+    // SMS (v1.2)
+    val limit: Int? = null,
+    val threads: List<SmsThread>? = null,
+    val threadId: String? = null,
+    val smsMessages: List<SmsMessage>? = null,
+    val smsMessage: SmsMessage? = null,
+    val requestId: String? = null,
+    val address: String? = null,
+    val body: String? = null,
+
+    // Screen Mirror & Remote Touch (v1.2)
+    val maxWidth: Int? = null,
+    val fps: Int? = null,
+    val quality: Int? = null,
+    val active: Boolean? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val touchControlReady: Boolean? = null,
+    val needsPermission: Boolean? = null,
+    val x: Double? = null,
+    val y: Double? = null,
+    val endX: Double? = null,
+    val endY: Double? = null,
+    val durationMs: Long? = null
 ) {
     companion object {
         fun ping() = WsMessage(type = "ping", timestamp = System.currentTimeMillis())
@@ -287,7 +420,8 @@ data class WsMessage(
             batteryLevel: Int,
             batteryState: String,
             mediaPort: Int?,
-            mediaServerActive: Boolean
+            mediaServerActive: Boolean,
+            capabilities: AndroidCapabilities? = null
         ) = WsMessage(
             type = "deviceHello",
             deviceId = deviceId,
@@ -298,20 +432,23 @@ data class WsMessage(
             batteryLevel = batteryLevel,
             batteryState = batteryState,
             mediaPort = mediaPort,
-            mediaServerActive = mediaServerActive
+            mediaServerActive = mediaServerActive,
+            capabilities = capabilities
         )
 
         fun deviceStatus(
             batteryLevel: Int,
             batteryState: String,
             mediaPort: Int?,
-            mediaServerActive: Boolean
+            mediaServerActive: Boolean,
+            capabilities: AndroidCapabilities? = null
         ) = WsMessage(
             type = "deviceStatus",
             batteryLevel = batteryLevel,
             batteryState = batteryState,
             mediaPort = mediaPort,
-            mediaServerActive = mediaServerActive
+            mediaServerActive = mediaServerActive,
+            capabilities = capabilities
         )
 
         fun clipboardSync(payload: ClipboardPayload, source: String) = WsMessage(
@@ -340,8 +477,54 @@ data class WsMessage(
             messageId = messageId,
             deliveredAt = System.currentTimeMillis()
         )
+
+        fun notificationSync(items: List<NotificationItem>) =
+            WsMessage(type = "notificationSync", notifications = items)
+        fun notificationPosted(item: NotificationItem) =
+            WsMessage(type = "notificationPosted", notification = item)
+        fun notificationRemoved(key: String) =
+            WsMessage(type = "notificationRemoved", key = key)
+        fun notificationReplyResult(key: String, ok: Boolean, error: String? = null) =
+            WsMessage(type = "notificationReplyResult", key = key, ok = ok, error = error)
+
+        fun smsThreads(threads: List<SmsThread>) =
+            WsMessage(type = "smsThreads", threads = threads)
+
+        fun mirrorState(state: MirrorState) = WsMessage(
+            type = "mirrorState",
+            active = state.active,
+            width = state.width,
+            height = state.height,
+            fps = state.fps,
+            touchControlReady = state.touchControlReady,
+            needsPermission = state.needsPermission,
+            error = state.error
+        )
     }
 }
+
+@Serializable
+data class SmsMessagesWire(
+    val type: String = "smsMessages",
+    val threadId: String,
+    val messages: List<SmsMessage>
+)
+
+@Serializable
+data class SmsReceivedWire(
+    val type: String = "smsReceived",
+    val message: SmsMessage
+)
+
+@Serializable
+data class SmsSendResultWire(
+    val type: String = "smsSendResult",
+    val requestId: String,
+    val address: String,
+    val ok: Boolean,
+    val error: String? = null,
+    val message: SmsMessage? = null
+)
 
 object ContinuumFormat {
     fun bytes(count: Long): String {

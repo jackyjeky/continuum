@@ -1,6 +1,10 @@
 package com.continuum.android
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -8,22 +12,74 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.continuum.android.service.ContinuumForegroundService
 import com.continuum.android.session.ContinuumViewModel
+import com.continuum.android.session.MirrorStartParams
 import com.continuum.android.session.PendingSharePayload
 import com.continuum.android.ui.screens.ContinuumRootScreen
 import com.continuum.android.ui.theme.ContinuumAppTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ContinuumViewModel by viewModels()
+    private var pendingMirrorParams = MirrorStartParams()
+
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            ContinuumForegroundService.startMediaProjection(
+                context = this,
+                resultCode = result.resultCode,
+                data = data,
+                maxWidth = pendingMirrorParams.maxWidth,
+                fps = pendingMirrorParams.fps,
+                quality = pendingMirrorParams.quality
+            )
+        } else {
+            ContinuumApplication.getController(this)
+                .onMirrorPermissionDenied("Screen capture request was cancelled.")
+        }
+    }
+
+    private val postNotificationLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshCapabilities()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleShareIntent(intent)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                postNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.mirrorPermissionRequestFlow.collect { params ->
+                    pendingMirrorParams = params
+                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                }
+            }
+        }
 
         setContent {
             val prefs by viewModel.preferences.collectAsState()
@@ -49,6 +105,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.onForeground()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshCapabilities()
     }
 
     override fun onStop() {

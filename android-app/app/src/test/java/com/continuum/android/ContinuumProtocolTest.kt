@@ -168,4 +168,74 @@ class ContinuumProtocolTest {
             server.stop()
         }
     }
+
+    @Test
+    fun mirrorFramePacketRoundTripAndRejectsBadMagic() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val packet = com.continuum.android.protocol.MirrorFramePacket.encode(540, 1200, 90, jpeg)
+        assertEquals(16, packet.size)
+        assertEquals('C'.code.toByte(), packet[0])
+        assertEquals('M'.code.toByte(), packet[1])
+        assertEquals('I'.code.toByte(), packet[2])
+        assertEquals('R'.code.toByte(), packet[3])
+
+        val decoded = com.continuum.android.protocol.MirrorFramePacket.decode(packet)
+        assertNotNull(decoded)
+        assertEquals(540, decoded!!.width)
+        assertEquals(1200, decoded.height)
+        assertEquals(90, decoded.rotation)
+        assertTrue(jpeg.contentEquals(decoded.jpeg))
+
+        assertNull(com.continuum.android.protocol.MirrorFramePacket.decode(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)))
+    }
+
+    @Test
+    fun v12NotificationsSmsMirrorAndCapabilitiesRoundTrip() {
+        val caps = com.continuum.android.protocol.AndroidCapabilities(
+            notifications = true,
+            sms = true,
+            screenMirror = true,
+            remoteTouch = true,
+            foregroundService = true
+        )
+        val helloJson = ContinuumProtocol.json.encodeToString(
+            WsMessage.deviceHello("d1", "Pixel", "Pixel 9", "Android 15", 88, "charging", 55000, true, caps)
+        )
+        assertTrue(helloJson.contains("\"screenMirror\":true"))
+        assertTrue(helloJson.contains("\"foregroundService\":true"))
+
+        val notif = com.continuum.android.protocol.NotificationItem(
+            key = "0|com.whatsapp|1|null|10",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            title = "Alex",
+            text = "Ping!",
+            timestamp = 1766830000000L,
+            canReply = true,
+            replyLabel = "Reply"
+        )
+        val notifJson = ContinuumProtocol.json.encodeToString(WsMessage.notificationPosted(notif))
+        assertTrue(notifJson.contains("\"type\":\"notificationPosted\""))
+        assertTrue(notifJson.contains("\"canReply\":true"))
+
+        val reply = ContinuumProtocol.json.decodeFromString<WsMessage>(
+            """{"type":"notificationReply","key":"k1","replyText":"On my way"}"""
+        )
+        assertEquals("notificationReply", reply.type)
+        assertEquals("On my way", reply.replyText)
+
+        val smsSend = ContinuumProtocol.json.decodeFromString<WsMessage>(
+            """{"type":"smsSend","requestId":"r1","address":"+15551234567","body":"Hey"}"""
+        )
+        assertEquals("smsSend", smsSend.type)
+        assertEquals("r1", smsSend.requestId)
+        assertEquals("+15551234567", smsSend.address)
+
+        val touch = ContinuumProtocol.json.decodeFromString<WsMessage>(
+            """{"type":"mirrorTouch","action":"swipe","x":0.2,"y":0.8,"endX":0.2,"endY":0.2,"durationMs":200}"""
+        )
+        assertEquals("mirrorTouch", touch.type)
+        assertEquals("swipe", touch.action)
+        assertEquals(0.2, touch.endY!!, 0.001)
+    }
 }

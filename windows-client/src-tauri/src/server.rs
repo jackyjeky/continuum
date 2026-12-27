@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::clipboard::{apply_incoming_clipboard, read_system_clipboard};
 use crate::protocol::{
     now_iso, now_unix_ms, sanitize_filename, validate_handoff_url, ChatMessage,
-    ChatMessagesResponse, ClipboardPayload, ConnectedDeviceStatus, HandoffUrlRequest,
+    ChatMessagesResponse, ClipboardPayload, ConnectedDeviceStatus, HandoffUrlRequest, MirrorState,
     PairVerifyRequest, PairVerifyResponse, RemoteActionRequest, ServerInfoResponse, TransferRecord,
     UploadChunkResponse, UploadCompleteRequest, UploadCompleteResponse, UploadInitRequest,
     UploadInitResponse, WsMessage, CHUNK_SIZE_BYTES, PROTOCOL_VERSION,
@@ -75,6 +75,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/chat/messages", get(get_chat_messages).post(post_chat_message))
         .route("/api/v1/handoff/url", post(handoff_url))
         .route("/api/v1/remote/action", post(remote_action))
+        .route("/api/v1/mirror/stream", get(mirror_stream))
+        .route("/api/v1/mirror/snapshot", get(mirror_snapshot))
         .route(
             "/api/v1/proxy/ios/thumbnail/{assetId}",
             get(proxy_ios_thumbnail),
@@ -220,6 +222,7 @@ async fn handle_ws_socket(
         rtt_ms: None,
         peer_ip: peer_ip.clone(),
         connected_at: now_iso(),
+        capabilities: None,
     };
     *state.connected_device.write().await = Some(initial_status.clone());
     state.emit_event("continuum://device-status", Some(initial_status));
@@ -248,6 +251,38 @@ async fn handle_ws_socket(
                 Ok(msg) => process_ws_message(&state, &device.device_name, &peer_ip, &tx, msg).await,
                 Err(e) => debug!("Ignoring malformed WS JSON: {e}"),
             },
+            Message::Binary(bytes) => {
+                if bytes.len() > 10 && &bytes[0..4] == b"CMIR" {
+                    let width = u16::from_be_bytes([bytes[4], bytes[5]]);
+                    let height = u16::from_be_bytes([bytes[6], bytes[7]]);
+                    let rotation = u16::from_be_bytes([bytes[8], bytes[9]]);
+                    let jpeg = bytes[10..].to_vec();
+                    state.publish_mirror_frame(width, height, rotation, jpeg);
+
+                    let needs_update = {
+                        let cur = state.mirror_state.read().await;
+                        !cur.active
+                            || cur.width != width as u32
+                            || cur.height != height as u32
+                            || cur.needs_permission
+                    };
+                    if needs_update {
+                        let next = {
+                            let cur = state.mirror_state.read().await.clone();
+                            MirrorState {
+                                active: true,
+                                width: width as u32,
+                                height: height as u32,
+                                fps: cur.fps,
+                                touch_control_ready: cur.touch_control_ready,
+                                needs_permission: false,
+                                error: None,
+                            }
+                        };
+                        state.update_mirror_state(next).await;
+                    }
+                }
+            }
             Message::Ping(_) => {
                 let _ = tx.send(WsMessage::Pong {
                     timestamp: now_unix_ms(),
@@ -270,12 +305,18 @@ async fn handle_ws_socket(
     if is_current {
         *state.connected_device.write().await = None;
         *state.active_ws_tx.write().await = None;
+        state.reset_mirror_session().await;
         state.emit_event(
             "continuum://device-status",
             Option::<ConnectedDeviceStatus>::None,
         );
+        let disconnected_label = if device.platform.as_deref() == Some("android") {
+            "Android disconnected"
+        } else {
+            "iPhone disconnected"
+        };
         state
-            .record_activity("system", "iPhone disconnected", &device.device_name)
+            .record_activity("system", disconnected_label, &device.device_name)
             .await;
     }
     info!("WebSocket closed for {}", device.device_name);
@@ -313,7 +354,9 @@ async fn process_ws_message(
             battery_state,
             media_port,
             media_server_active,
+            capabilities,
         } => {
+            let is_android = platform.as_deref() == Some("android");
             let mut guard = state.connected_device.write().await;
             if let Some(dev) = guard.as_mut() {
                 dev.device_id = device_id;
@@ -327,6 +370,9 @@ async fn process_ws_message(
                 dev.battery_state = battery_state;
                 dev.media_port = media_port;
                 dev.media_server_active = media_server_active;
+                if capabilities.is_some() {
+                    dev.capabilities = capabilities;
+                }
                 let clone = dev.clone();
                 drop(guard);
                 state.emit_event("continuum://device-status", Some(clone));
@@ -336,12 +382,17 @@ async fn process_ws_message(
             // Push recent Quick Chat history so mobile stays synchronized offline
             let history = state.chat_messages.read().await.clone();
             let _ = tx.send(WsMessage::ChatHistorySync { messages: history });
+            if is_android {
+                let _ = tx.send(WsMessage::NotificationRequestSync);
+                let _ = tx.send(WsMessage::SmsRequestThreads { limit: Some(50) });
+            }
         }
         WsMessage::DeviceStatus {
             battery_level,
             battery_state,
             media_port,
             media_server_active,
+            capabilities,
         } => {
             let mut guard = state.connected_device.write().await;
             if let Some(dev) = guard.as_mut() {
@@ -349,6 +400,9 @@ async fn process_ws_message(
                 dev.battery_state = battery_state;
                 dev.media_port = media_port;
                 dev.media_server_active = media_server_active;
+                if capabilities.is_some() {
+                    dev.capabilities = capabilities;
+                }
                 let clone = dev.clone();
                 drop(guard);
                 state.emit_event("continuum://device-status", Some(clone));
@@ -521,7 +575,129 @@ async fn process_ws_message(
                 state.emit_event("continuum://chat-ack", serde_json::json!({ "messageId": message_id }));
             }
         }
-        WsMessage::TransferOffer { .. } => {}
+        WsMessage::NotificationSync { notifications } => {
+            let saved = state.set_notifications(notifications).await;
+            state.emit_event("continuum://notifications-updated", saved);
+        }
+        WsMessage::NotificationPosted { notification } => {
+            let is_ongoing = notification.is_ongoing;
+            let app_name = notification.app_name.clone();
+            let title = notification.title.clone();
+            let body = notification.text.clone();
+            let saved = state.upsert_notification(notification).await;
+            state.emit_event("continuum://notifications-updated", saved);
+            if !is_ongoing {
+                let heading = if title.is_empty() {
+                    app_name.clone()
+                } else {
+                    format!("{app_name}: {title}")
+                };
+                state.record_activity("notification", &heading, &body).await;
+                send_desktop_notification(state, &heading, &body).await;
+            }
+        }
+        WsMessage::NotificationRemoved { key } => {
+            let saved = state.remove_notification(&key).await;
+            state.emit_event("continuum://notifications-updated", saved);
+        }
+        WsMessage::NotificationReplyResult { key, ok, error } => {
+            state.emit_event(
+                "continuum://notification-reply-result",
+                serde_json::json!({ "key": key, "ok": ok, "error": error }),
+            );
+        }
+        WsMessage::SmsThreads { threads } => {
+            let saved = state.set_sms_threads(threads).await;
+            state.emit_event("continuum://sms-threads", saved);
+        }
+        WsMessage::SmsMessages { thread_id, messages } => {
+            let saved = state.set_sms_messages(&thread_id, messages).await;
+            state.emit_event(
+                "continuum://sms-messages",
+                serde_json::json!({ "threadId": thread_id, "messages": saved }),
+            );
+        }
+        WsMessage::SmsSendResult {
+            request_id,
+            address,
+            ok,
+            error,
+            message,
+        } => {
+            if let Some(msg) = message.clone() {
+                let tid = msg.thread_id.clone();
+                let (threads, thread_msgs) = state.record_sms_message(msg).await;
+                state.emit_event("continuum://sms-threads", threads);
+                state.emit_event(
+                    "continuum://sms-messages",
+                    serde_json::json!({ "threadId": tid, "messages": thread_msgs }),
+                );
+            }
+            state.emit_event(
+                "continuum://sms-send-result",
+                serde_json::json!({
+                    "requestId": request_id,
+                    "address": address,
+                    "ok": ok,
+                    "error": error,
+                    "message": message,
+                }),
+            );
+        }
+        WsMessage::SmsReceived { message } => {
+            let tid = message.thread_id.clone();
+            let sender = message
+                .contact_name
+                .clone()
+                .unwrap_or_else(|| message.address.clone());
+            let body = message.body.clone();
+            let (threads, thread_msgs) = state.record_sms_message(message.clone()).await;
+            state.emit_event("continuum://sms-received", message);
+            state.emit_event("continuum://sms-threads", threads);
+            state.emit_event(
+                "continuum://sms-messages",
+                serde_json::json!({ "threadId": tid, "messages": thread_msgs }),
+            );
+            state
+                .record_activity("sms", &format!("SMS from {sender}"), &body)
+                .await;
+            send_desktop_notification(state, &format!("SMS from {sender}"), &body).await;
+        }
+        WsMessage::MirrorState {
+            active,
+            width,
+            height,
+            fps,
+            touch_control_ready,
+            needs_permission,
+            error,
+        } => {
+            let next = MirrorState {
+                active,
+                width,
+                height,
+                fps,
+                touch_control_ready,
+                needs_permission,
+                error,
+            };
+            if !active {
+                state.mirror_frame_tx.send_replace(None);
+            }
+            state.update_mirror_state(next).await;
+        }
+        WsMessage::TransferOffer { .. }
+        | WsMessage::NotificationReply { .. }
+        | WsMessage::NotificationDismiss { .. }
+        | WsMessage::NotificationRequestSync
+        | WsMessage::SmsRequestThreads { .. }
+        | WsMessage::SmsRequestMessages { .. }
+        | WsMessage::SmsSend { .. }
+        | WsMessage::MirrorStart { .. }
+        | WsMessage::MirrorStop
+        | WsMessage::MirrorTouch { .. }
+        | WsMessage::MirrorKey { .. }
+        | WsMessage::MirrorText { .. } => {}
     }
 }
 
@@ -1366,6 +1542,110 @@ async fn send_desktop_notification(state: &AppState, title: &str, body: &str) {
     }
 }
 
+async fn mirror_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ProxyQuery>,
+) -> Response {
+    let Some(token) = extract_bearer(&headers, query.token.as_deref()) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Missing token" })),
+        )
+            .into_response();
+    };
+    if !state.is_local_proxy_token_valid(&token).await {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid token" })),
+        )
+            .into_response();
+    }
+
+    let rx = state.mirror_frame_tx.subscribe();
+    let stream = futures_util::stream::unfold((rx, true), |(mut rx, first)| async move {
+        if first {
+            let current = rx.borrow().clone();
+            if let Some(frame) = current {
+                let mut part = Vec::with_capacity(frame.jpeg.len() + 96);
+                let header = format!(
+                    "--continuumframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    frame.jpeg.len()
+                );
+                part.extend_from_slice(header.as_bytes());
+                part.extend_from_slice(&frame.jpeg);
+                part.extend_from_slice(b"\r\n");
+                return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(part)), (rx, false)));
+            }
+        }
+        loop {
+            if rx.changed().await.is_err() {
+                return None;
+            }
+            let current = rx.borrow_and_update().clone();
+            if let Some(frame) = current {
+                let mut part = Vec::with_capacity(frame.jpeg.len() + 96);
+                let header = format!(
+                    "--continuumframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    frame.jpeg.len()
+                );
+                part.extend_from_slice(header.as_bytes());
+                part.extend_from_slice(&frame.jpeg);
+                part.extend_from_slice(b"\r\n");
+                return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(part)), (rx, false)));
+            }
+        }
+    });
+
+    let mut resp = Response::new(Body::from_stream(stream));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("multipart/x-mixed-replace; boundary=continuumframe"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    resp
+}
+
+async fn mirror_snapshot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ProxyQuery>,
+) -> Response {
+    let Some(token) = extract_bearer(&headers, query.token.as_deref()) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Missing token" })),
+        )
+            .into_response();
+    };
+    if !state.is_local_proxy_token_valid(&token).await {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid token" })),
+        )
+            .into_response();
+    }
+    let current = state.mirror_frame_tx.borrow().clone();
+    match current {
+        Some(frame) => {
+            let mut resp = Response::new(Body::from(frame.jpeg.clone()));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1598,5 +1878,100 @@ mod tests {
         // Verify persisted on disk
         let reloaded = AppState::new(dir.path().to_path_buf());
         assert_eq!(reloaded.chat_messages.read().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mirror_snapshot_and_notification_sms_state_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().to_path_buf());
+        let proxy_token = state.local_proxy_token.clone();
+        let app = build_router(state.clone());
+
+        // Missing token -> 401
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/mirror/snapshot")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Authorized, no frame yet -> 204
+        let empty = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/mirror/snapshot?token={proxy_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::NO_CONTENT);
+
+        // Publish synthetic JPEG frame -> 200 with exact bytes
+        let fake_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9];
+        state.publish_mirror_frame(540, 1200, 0, fake_jpeg.clone());
+        let snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/mirror/snapshot?token={proxy_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snap.status(), StatusCode::OK);
+        let body = snap.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.to_vec(), fake_jpeg);
+
+        // Reset session clears frame
+        state.reset_mirror_session().await;
+        assert!(state.mirror_frame_tx.borrow().is_none());
+
+        // Notification upsert & removal
+        state
+            .upsert_notification(crate::protocol::NotificationItem {
+                key: "n-1".into(),
+                package_name: "com.whatsapp".into(),
+                app_name: "WhatsApp".into(),
+                title: "Alex".into(),
+                text: "Ping".into(),
+                sub_text: None,
+                timestamp: 100,
+                can_reply: true,
+                reply_label: Some("Reply".into()),
+                icon_base64: None,
+                category: Some("msg".into()),
+                is_ongoing: false,
+            })
+            .await;
+        assert_eq!(state.notifications.read().await.len(), 1);
+        state.remove_notification("n-1").await;
+        assert!(state.notifications.read().await.is_empty());
+
+        // SMS record updates thread list & messages map
+        let (threads, msgs) = state
+            .record_sms_message(crate::protocol::SmsMessage {
+                id: "s-1".into(),
+                thread_id: "t-1".into(),
+                address: "+15551234567".into(),
+                contact_name: Some("Mom".into()),
+                body: "Call me".into(),
+                timestamp: 200,
+                direction: "incoming".into(),
+                status: "received".into(),
+                read: false,
+            })
+            .await;
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].unread_count, 1);
+        assert_eq!(threads[0].snippet, "Call me");
+        assert_eq!(msgs.len(), 1);
     }
 }

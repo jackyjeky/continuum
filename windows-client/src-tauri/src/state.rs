@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,14 +11,23 @@ use qrcode::QrCode;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, watch, RwLock};
 use uuid::Uuid;
 
 use crate::protocol::{
     now_iso, ActivityItem, AppSettings, BootstrapState, ChatMessage, ClipboardPayload,
-    ConnectedDeviceStatus, PairedDevice, PairedDevicePublic, PairingCodeInfo, RemoteStats,
-    TransferRecord, WsMessage,
+    ConnectedDeviceStatus, MirrorState, NotificationItem, PairedDevice, PairedDevicePublic,
+    PairingCodeInfo, RemoteStats, SmsMessage, SmsThread, TransferRecord, WsMessage,
 };
+
+#[derive(Debug, Clone)]
+pub struct MirrorFrame {
+    pub seq: u64,
+    pub width: u16,
+    pub height: u16,
+    pub rotation: u16,
+    pub jpeg: Vec<u8>,
+}
 
 pub const PIN_TTL_SECS: u64 = 300;
 pub const MAX_PAIR_ATTEMPTS: usize = 5;
@@ -112,6 +122,12 @@ pub struct AppState {
     pub last_clipboard: Arc<RwLock<Option<ClipboardPayload>>>,
     pub last_clipboard_hash: Arc<RwLock<Option<String>>>,
     pub chat_messages: Arc<RwLock<Vec<ChatMessage>>>,
+    pub notifications: Arc<RwLock<Vec<NotificationItem>>>,
+    pub sms_threads: Arc<RwLock<Vec<SmsThread>>>,
+    pub sms_messages: Arc<RwLock<HashMap<String, Vec<SmsMessage>>>>,
+    pub mirror_state: Arc<RwLock<MirrorState>>,
+    pub mirror_frame_tx: watch::Sender<Option<Arc<MirrorFrame>>>,
+    pub mirror_frame_seq: Arc<AtomicU64>,
     pub remote_stats: Arc<RwLock<RemoteStats>>,
     pub remote_tx: Arc<RwLock<Option<mpsc::UnboundedSender<RemoteInputCommand>>>>,
     pub app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
@@ -129,6 +145,7 @@ impl AppState {
         let active_pin = generate_active_pin();
         let local_proxy_token = generate_hex_token();
         let initial_port = settings.port;
+        let (mirror_frame_tx, _) = watch::channel(None);
 
         Self {
             pc_id,
@@ -150,6 +167,12 @@ impl AppState {
             last_clipboard: Arc::new(RwLock::new(None)),
             last_clipboard_hash: Arc::new(RwLock::new(None)),
             chat_messages: Arc::new(RwLock::new(chat_messages)),
+            notifications: Arc::new(RwLock::new(Vec::new())),
+            sms_threads: Arc::new(RwLock::new(Vec::new())),
+            sms_messages: Arc::new(RwLock::new(HashMap::new())),
+            mirror_state: Arc::new(RwLock::new(MirrorState::default())),
+            mirror_frame_tx,
+            mirror_frame_seq: Arc::new(AtomicU64::new(0)),
             remote_stats: Arc::new(RwLock::new(RemoteStats::default())),
             remote_tx: Arc::new(RwLock::new(None)),
             app_handle: Arc::new(RwLock::new(None)),
@@ -440,6 +463,9 @@ impl AppState {
         let activities = self.activities.read().await.iter().cloned().collect();
         let last_clipboard = self.last_clipboard.read().await.clone();
         let chat_messages = self.chat_messages.read().await.clone();
+        let notifications = self.notifications.read().await.clone();
+        let sms_threads = self.sms_threads.read().await.clone();
+        let mirror_state = self.mirror_state.read().await.clone();
         let remote_stats = self.remote_stats.read().await.clone();
 
         BootstrapState {
@@ -456,8 +482,132 @@ impl AppState {
             activities,
             last_clipboard,
             chat_messages,
+            notifications,
+            sms_threads,
+            mirror_state,
             remote_stats,
         }
+    }
+
+    pub async fn set_notifications(&self, mut items: Vec<NotificationItem>) -> Vec<NotificationItem> {
+        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        if items.len() > 80 {
+            items.truncate(80);
+        }
+        *self.notifications.write().await = items.clone();
+        items
+    }
+
+    pub async fn upsert_notification(&self, item: NotificationItem) -> Vec<NotificationItem> {
+        let mut list = self.notifications.write().await;
+        list.retain(|n| n.key != item.key);
+        list.push(item);
+        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        if list.len() > 80 {
+            list.truncate(80);
+        }
+        list.clone()
+    }
+
+    pub async fn remove_notification(&self, key: &str) -> Vec<NotificationItem> {
+        let mut list = self.notifications.write().await;
+        list.retain(|n| n.key != key);
+        list.clone()
+    }
+
+    pub async fn set_sms_threads(&self, mut threads: Vec<SmsThread>) -> Vec<SmsThread> {
+        threads.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        *self.sms_threads.write().await = threads.clone();
+        threads
+    }
+
+    pub async fn set_sms_messages(&self, thread_id: &str, mut msgs: Vec<SmsMessage>) -> Vec<SmsMessage> {
+        msgs.sort_by_key(|m| m.timestamp);
+        self.sms_messages
+            .write()
+            .await
+            .insert(thread_id.to_string(), msgs.clone());
+        msgs
+    }
+
+    pub async fn record_sms_message(&self, msg: SmsMessage) -> (Vec<SmsThread>, Vec<SmsMessage>) {
+        let thread_msgs = {
+            let mut map = self.sms_messages.write().await;
+            let entry = map.entry(msg.thread_id.clone()).or_default();
+            if let Some(existing) = entry.iter_mut().find(|m| m.id == msg.id) {
+                *existing = msg.clone();
+            } else {
+                entry.push(msg.clone());
+            }
+            entry.sort_by_key(|m| m.timestamp);
+            entry.clone()
+        };
+
+        let threads = {
+            let mut list = self.sms_threads.write().await;
+            if let Some(t) = list
+                .iter_mut()
+                .find(|t| t.thread_id == msg.thread_id || t.address == msg.address)
+            {
+                if msg.timestamp >= t.timestamp {
+                    t.snippet = msg.body.clone();
+                    t.timestamp = msg.timestamp;
+                }
+                if msg.direction == "incoming" && !msg.read {
+                    t.unread_count = t.unread_count.saturating_add(1);
+                }
+                t.message_count = t.message_count.saturating_add(1);
+                if t.contact_name.is_none() && msg.contact_name.is_some() {
+                    t.contact_name = msg.contact_name.clone();
+                }
+            } else {
+                list.push(SmsThread {
+                    thread_id: msg.thread_id.clone(),
+                    address: msg.address.clone(),
+                    contact_name: msg.contact_name.clone(),
+                    snippet: msg.body.clone(),
+                    timestamp: msg.timestamp,
+                    unread_count: if msg.direction == "incoming" && !msg.read {
+                        1
+                    } else {
+                        0
+                    },
+                    message_count: 1,
+                });
+            }
+            list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            list.clone()
+        };
+
+        (threads, thread_msgs)
+    }
+
+    pub async fn update_mirror_state(&self, next: MirrorState) {
+        *self.mirror_state.write().await = next.clone();
+        self.emit_event("continuum://mirror-state", next);
+    }
+
+    pub fn publish_mirror_frame(&self, width: u16, height: u16, rotation: u16, jpeg: Vec<u8>) {
+        let seq = self.mirror_frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.mirror_frame_tx.send_replace(Some(Arc::new(MirrorFrame {
+            seq,
+            width,
+            height,
+            rotation,
+            jpeg,
+        })));
+    }
+
+    pub async fn reset_mirror_session(&self) {
+        let next = {
+            let mut m = self.mirror_state.write().await;
+            m.active = false;
+            m.needs_permission = false;
+            m.error = None;
+            m.clone()
+        };
+        self.mirror_frame_tx.send_replace(None);
+        self.emit_event("continuum://mirror-state", next);
     }
 
     pub async fn append_or_update_chat_message(&self, msg: ChatMessage) -> ChatMessage {

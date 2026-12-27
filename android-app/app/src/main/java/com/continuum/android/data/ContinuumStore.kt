@@ -26,6 +26,7 @@ data class ContinuumPreferences(
     val keepAwakeForeground: Boolean = true,
     val trackpadSensitivity: Double = 1.4,
     val naturalScroll: Boolean = true,
+    val persistentServiceEnabled: Boolean = true,
     val chatMessages: List<ChatMessage> = emptyList()
 )
 
@@ -37,6 +38,7 @@ class ContinuumStore(private val context: Context) {
         val KEEP_AWAKE = booleanPreferencesKey("keep_awake_foreground")
         val SENSITIVITY = doublePreferencesKey("trackpad_sensitivity")
         val NATURAL_SCROLL = booleanPreferencesKey("natural_scroll")
+        val PERSISTENT_SERVICE = booleanPreferencesKey("persistent_service_enabled")
         val CHAT_HISTORY = stringPreferencesKey("chat_history_json")
     }
 
@@ -55,6 +57,7 @@ class ContinuumStore(private val context: Context) {
             keepAwakeForeground = prefs[Keys.KEEP_AWAKE] ?: true,
             trackpadSensitivity = prefs[Keys.SENSITIVITY] ?: 1.4,
             naturalScroll = prefs[Keys.NATURAL_SCROLL] ?: true,
+            persistentServiceEnabled = prefs[Keys.PERSISTENT_SERVICE] ?: true,
             chatMessages = chat
         )
     }
@@ -88,6 +91,10 @@ class ContinuumStore(private val context: Context) {
 
     suspend fun setNaturalScroll(enabled: Boolean) {
         context.continuumDataStore.edit { it[Keys.NATURAL_SCROLL] = enabled }
+    }
+
+    suspend fun setPersistentService(enabled: Boolean) {
+        context.continuumDataStore.edit { it[Keys.PERSISTENT_SERVICE] = enabled }
     }
 
     suspend fun saveChatMessages(messages: List<ChatMessage>) {
