@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --continuum-bg: #f5f5f7;
+    --continuum-card: #ffffff;
+    --continuum-sidebar: rgba(246, 246, 248, 0.78);
+    --continuum-surface-muted: rgba(120, 120, 128, 0.08);
+    --continuum-border: rgba(0, 0, 0, 0.08);
+    --continuum-border-strong: rgba(0, 0, 0, 0.14);
+    --continuum-text: #1d1d1f;
+    --continuum-text-secondary: #6e6e73;
+    --continuum-blue: #007aff;
+    --continuum-green: #34c759;
+    --continuum-red: #ff3b30;
+    --continuum-orange: #ff9500;
+  }
+
+  .dark {
+    --continuum-bg: #1c1c1e;
+    --continuum-card: #2c2c2e;
+    --continuum-sidebar: rgba(28, 28, 30, 0.78);
+    --continuum-surface-muted: rgba(142, 142, 147, 0.16);
+    --continuum-border: rgba(255, 255, 255, 0.09);
+    --continuum-border-strong: rgba(255, 255, 255, 0.16);
+    --continuum-text: #f5f5f7;
+    --continuum-text-secondary: #98989d;
+    --continuum-blue: #0a84ff;
+    --continuum-green: #30d158;
+    --continuum-red: #ff453a;
+    --continuum-orange: #ff9f0a;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--continuum-bg);
+    color: var(--continuum-text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Inter", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+}
+
+.font-display {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Inter", system-ui, sans-serif;
+  letter-spacing: -0.025em;
+}
+
+.hairline-border {
+  border: 0.5px solid var(--continuum-border);
+}
+
+.hairline-border-r {
+  border-right: 0.5px solid var(--continuum-border);
+}
+
+.hairline-border-b {
+  border-bottom: 0.5px solid var(--continuum-border);
+}
+
+.hairline-border-t {
+  border-top: 0.5px solid var(--continuum-border);
+}
+
+.apple-card {
+  background-color: var(--continuum-card);
+  border: 0.5px solid var(--continuum-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.03);
+}
+
+.dark .apple-card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle macOS-style scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 134, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 134, 0.48);
+}
