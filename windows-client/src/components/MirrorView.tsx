@@ -61,6 +61,7 @@ export function MirrorView({
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   const isAndroid = connectedDevice?.platform === "android";
+  const isStandardEdition = isAndroid && connectedDevice?.capabilities?.edition === "standard";
   const preset = PRESETS.find((p) => p.id === presetId) ?? PRESETS[1];
   const streamUrl = `http://127.0.0.1:${serverPort}/api/v1/mirror/stream?token=${encodeURIComponent(
     localProxyToken
@@ -198,7 +199,7 @@ export function MirrorView({
           ) : (
             <button
               type="button"
-              disabled={!isAndroid}
+              disabled={!isAndroid || isStandardEdition}
               onClick={() => void handleStart()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[13px] font-medium bg-[#007AFF] dark:bg-[#0A84FF] text-white disabled:opacity-45 transition cursor-pointer"
             >
@@ -229,6 +230,20 @@ export function MirrorView({
           <h3 className="text-[16px] font-semibold">Interactive Mirroring is Android-only</h3>
           <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-md">
             iOS blocks third-party touch injection. For view-only iPhone mirroring on Windows, run an AirPlay receiver such as UxPlay.
+          </p>
+        </div>
+      ) : isStandardEdition ? (
+        <div
+          className="rounded-3xl p-10 hairline-border text-center flex flex-col items-center gap-2"
+          style={{ backgroundColor: "var(--continuum-card)" }}
+        >
+          <Hand className="w-7 h-7 text-[#FF9500] mb-1" />
+          <h3 className="text-[16px] font-semibold">Screen Mirroring requires Full Edition</h3>
+          <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-lg leading-relaxed">
+            Your device is running <strong>Continuum-Android.apk</strong> (Standard Edition), which omits{" "}
+            <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">MediaProjection</code> foreground service and{" "}
+            <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">AccessibilityService</code> so Google Play Protect allows direct sideloading.
+            Install <strong>Continuum-Android-FullSMS.apk</strong> via ADB to enable screen mirroring and remote touch control.
           </p>
         </div>
       ) : (

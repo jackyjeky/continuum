@@ -140,15 +140,21 @@ pub async fn cancel_transfer(
     state: State<'_, AppState>,
     transfer_id: String,
 ) -> Result<bool, String> {
-    state.offered_downloads.write().await.remove(&transfer_id);
+    if let Some(offer) = state.offered_downloads.write().await.remove(&transfer_id) {
+        if offer.is_temp_archive {
+            let _ = tokio::fs::remove_file(&offer.file_path).await;
+        }
+    }
     if let Some(pending) = state.pending_uploads.write().await.remove(&transfer_id) {
         let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
     }
     let existing = state.transfers.read().await.get(&transfer_id).cloned();
     if let Some(mut rec) = existing {
         rec.status = "cancelled".to_string();
+        rec.speed_bytes_per_sec = 0.0;
+        rec.eta_seconds = None;
         rec.updated_at = now_iso();
-        state.upsert_transfer(rec).await;
+        state.upsert_transfer_throttled(rec).await;
         return Ok(true);
     }
     Ok(false)
@@ -214,16 +220,17 @@ pub async fn push_clipboard_to_iphone(
             source: pc_source,
         })
         .await;
-    let label = if sent {
-        "Pushed clipboard to iPhone"
+    let label = state.connected_device_label().await;
+    let title = if sent {
+        format!("Pushed clipboard to {label}")
     } else {
-        "Clipboard captured (iPhone offline)"
+        format!("Clipboard captured ({label} offline)")
     };
     let detail = payload
         .text
         .clone()
         .unwrap_or_else(|| "PNG Image".to_string());
-    state.record_activity("clipboard", label, &detail).await;
+    state.record_activity("clipboard", &title, &detail).await;
     Ok(payload)
 }
 
@@ -233,7 +240,12 @@ pub async fn pull_clipboard_from_iphone(
 ) -> Result<Option<ClipboardPayload>, String> {
     let last = state.last_clipboard.read().await.clone();
     if let Some(ref payload) = last {
-        let _ = write_system_clipboard(payload);
+        let hash = hash_clipboard(payload);
+        *state.last_clipboard_hash.write().await = Some(hash);
+        *state.clipboard_suppress_until.write().await =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(2500));
+        let to_write = payload.clone();
+        let _ = tokio::task::spawn_blocking(move || write_system_clipboard(&to_write)).await;
         state
             .record_activity("clipboard", "Applied last synced clipboard", &payload.kind)
             .await;
@@ -245,12 +257,13 @@ pub async fn pull_clipboard_from_iphone(
 pub async fn send_url_to_iphone(state: State<'_, AppState>, url: String) -> Result<String, String> {
     let valid = validate_handoff_url(&url)?;
     let sent = state.send_ws(WsMessage::OpenUrl { url: valid.clone() }).await;
+    let label = state.connected_device_label().await;
     let title = if sent {
-        "Sent URL to iPhone"
+        format!("Sent URL to {label}")
     } else {
-        "URL validated (connect iPhone to hand off)"
+        format!("URL validated (connect {label} to hand off)")
     };
-    state.record_activity("url", title, &valid).await;
+    state.record_activity("url", &title, &valid).await;
     Ok(valid)
 }
 

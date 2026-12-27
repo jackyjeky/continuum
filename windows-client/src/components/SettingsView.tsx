@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Folder, Monitor, Moon, Smartphone, Sun, Trash2 } from "lucide-react";
 import type { AppSettings, PairedDevicePublic } from "../types/continuum";
 import { formatRelativeTime } from "../lib/tauriBridge";
+import { formatOsVersion } from "../lib/platformLabels";
 
 interface SettingsViewProps {
   pcId: string;
@@ -89,7 +90,7 @@ export function SettingsView({
           <div>
             <div className="text-[13px] font-medium">PC Display Name</div>
             <div className="text-[12px] text-[var(--continuum-text-secondary)]">
-              Shown in iPhone Bonjour discovery list
+              Shown in Android and iPhone local discovery list
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -130,12 +131,12 @@ export function SettingsView({
           {
             key: "autoAcceptTransfers" as const,
             title: "Auto-Accept Incoming Transfers",
-            desc: "Save files pushed from your paired iPhone straight into Downloads",
+            desc: "Save files pushed from your paired phone straight into Downloads",
           },
           {
             key: "autoSyncClipboard" as const,
             title: "Automatic Clipboard Sync",
-            desc: "Mirror PC clipboard changes to your connected iPhone in real time",
+            desc: "Mirror PC clipboard changes to your connected phone in real time",
           },
           {
             key: "minimizeToTray" as const,
@@ -182,7 +183,7 @@ export function SettingsView({
         </div>
         {pairedDevices.length === 0 ? (
           <div className="px-5 py-8 text-center text-[13px] text-[var(--continuum-text-secondary)]">
-            No iPhones paired yet. Scan the QR code on Overview to pair.
+            No phones paired yet. Scan the QR code on Overview to pair.
           </div>
         ) : (
           <ul className="divide-y divide-[var(--continuum-border)]">
@@ -200,7 +201,7 @@ export function SettingsView({
                       )}
                     </div>
                     <div className="text-[11px] text-[var(--continuum-text-secondary)] tabular-nums">
-                      iOS {dev.iosVersion} · Last seen {formatRelativeTime(dev.lastSeenAt)}
+                      {formatOsVersion(dev.platform, dev.iosVersion)} · Last seen {formatRelativeTime(dev.lastSeenAt)}
                     </div>
                   </div>
                 </div>
@@ -222,7 +223,7 @@ export function SettingsView({
       <section className="apple-card rounded-3xl p-5 text-[12px] text-[var(--continuum-text-secondary)] space-y-1.5">
         <div className="flex items-center justify-between">
           <span className="font-medium text-[var(--continuum-text)]">Continuum Desktop</span>
-          <span className="tabular-nums">v0.1.0 · Protocol v1</span>
+          <span className="tabular-nums">v0.1.1 · Protocol v1</span>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>LAN Addresses</span>

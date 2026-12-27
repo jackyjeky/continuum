@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { memo } from "react";
 import {
   ArrowLeftRight,
   Battery,
@@ -63,7 +63,7 @@ function BatteryBadge({ level, state }: { level: number; state: string }) {
   );
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   activeSection,
   onSelect,
   connectedDevice,
@@ -127,7 +127,11 @@ export function Sidebar({
                     />
                     <span className="inline-flex items-center gap-1 text-[11px] text-[var(--continuum-text-secondary)] tabular-nums">
                       <Wifi className="w-3 h-3 text-[#34C759] dark:text-[#30D158]" />
-                      {connectedDevice.platform === "android" ? "Android" : "iOS"}
+                      {connectedDevice.platform === "android"
+                        ? "Android"
+                        : connectedDevice.platform === "ios"
+                        ? "iOS"
+                        : "Phone"}
                       {connectedDevice.rttMs != null ? ` · ${connectedDevice.rttMs}ms` : ""}
                     </span>
                   </>
@@ -162,31 +166,24 @@ export function Sidebar({
                 id={`nav-${item.id}`}
                 type="button"
                 onClick={() => onSelect(item.id)}
-                className={`relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                className={`relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors duration-150 cursor-pointer ${
                   active
-                    ? "text-[#007AFF] dark:text-white"
-                    : "text-[var(--continuum-text-secondary)] hover:text-[var(--continuum-text)]"
+                    ? "bg-[#007AFF]/12 dark:bg-[#0A84FF]/28 text-[#007AFF] dark:text-white"
+                    : "text-[var(--continuum-text-secondary)] hover:text-[var(--continuum-text)] hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
                 }`}
               >
-                {active && (
-                  <motion.div
-                    layoutId="sidebar-active-pill"
-                    transition={{ type: "spring", stiffness: 460, damping: 36 }}
-                    className="absolute inset-0 rounded-xl bg-[#007AFF]/12 dark:bg-[#0A84FF]/28"
-                  />
-                )}
                 <Icon
-                  className={`relative z-10 w-[16px] h-[16px] ${
+                  className={`w-[16px] h-[16px] ${
                     active ? "text-[#007AFF] dark:text-[#0A84FF]" : ""
                   }`}
                   strokeWidth={active ? 2.1 : 1.75}
                 />
-                <span className="relative z-10 flex-1 text-left">{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
                 {item.id === "mirror" && mirrorActive && (
-                  <span className="relative z-10 w-2 h-2 rounded-full bg-[#34C759] dark:bg-[#30D158] animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-[#34C759] dark:bg-[#30D158] animate-pulse" />
                 )}
                 {badge > 0 && (
-                  <span className="relative z-10 px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-[#007AFF] dark:bg-[#0A84FF] text-white tabular-nums">
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-[#007AFF] dark:bg-[#0A84FF] text-white tabular-nums">
                     {badge}
                   </span>
                 )}
@@ -212,4 +209,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

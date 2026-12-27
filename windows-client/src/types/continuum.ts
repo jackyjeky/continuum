@@ -15,6 +15,7 @@ export interface AndroidCapabilities {
   screenMirror: boolean;
   remoteTouch: boolean;
   foregroundService: boolean;
+  edition?: "standard" | "full" | string | null;
 }
 
 export interface NotificationItem {

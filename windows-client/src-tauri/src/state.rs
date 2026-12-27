@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,9 +54,11 @@ pub struct PendingChunkedUpload {
     pub total_chunks: u32,
     pub expected_sha256: Option<String>,
     pub temp_dir: PathBuf,
-    pub received_chunks: HashSet<u32>,
+    /// Maps chunk index -> exact byte count so duplicate/retried chunks never double-count.
+    pub received_chunks: HashMap<u32, u64>,
     pub bytes_received: u64,
     pub started_at: Instant,
+    pub last_activity: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,56 @@ pub struct OfferedDownload {
     pub size_bytes: u64,
     pub file_path: PathBuf,
     pub is_temp_archive: bool,
+    pub created_at: Instant,
+}
+
+pub fn is_terminal_transfer_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
+/// Rate-limits transfer progress IPC events to prevent UI flicker while always flushing
+/// initial (`0%`), status transitions, `100%`, and terminal states immediately.
+#[derive(Debug, Default)]
+pub struct ProgressThrottle {
+    pub min_interval: Duration,
+    last_emitted: HashMap<String, (Instant, String)>,
+}
+
+impl ProgressThrottle {
+    pub fn new(min_interval: Duration) -> Self {
+        Self {
+            min_interval,
+            last_emitted: HashMap::new(),
+        }
+    }
+
+    pub fn should_emit(
+        &mut self,
+        transfer_id: &str,
+        status: &str,
+        bytes_transferred: u64,
+        size_bytes: u64,
+        now: Instant,
+    ) -> bool {
+        if is_terminal_transfer_status(status) {
+            self.last_emitted.remove(transfer_id);
+            return true;
+        }
+        let is_complete_bytes = size_bytes > 0 && bytes_transferred >= size_bytes;
+        let emit = match self.last_emitted.get(transfer_id) {
+            None => true,
+            Some((prev_time, prev_status)) => {
+                prev_status != status
+                    || is_complete_bytes
+                    || now.duration_since(*prev_time) >= self.min_interval
+            }
+        };
+        if emit {
+            self.last_emitted
+                .insert(transfer_id.to_string(), (now, status.to_string()));
+        }
+        emit
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +158,7 @@ pub struct AppState {
     pub pc_id: String,
     pub data_dir: PathBuf,
     pub local_proxy_token: String,
+    pub http_client: reqwest::Client,
     pub server_port: Arc<RwLock<u16>>,
     pub mdns_active: Arc<RwLock<bool>>,
     pub settings: Arc<RwLock<AppSettings>>,
@@ -114,13 +167,18 @@ pub struct AppState {
     pub paired_devices: Arc<RwLock<Vec<PairedDevice>>>,
     pub connected_device: Arc<RwLock<Option<ConnectedDeviceStatus>>>,
     pub active_ws_tx: Arc<RwLock<Option<mpsc::UnboundedSender<WsMessage>>>>,
+    pub active_ws_conn_id: Arc<AtomicU64>,
+    pub ws_conn_seq: Arc<AtomicU64>,
     pub transfers: Arc<RwLock<HashMap<String, TransferRecord>>>,
     pub transfer_order: Arc<RwLock<VecDeque<String>>>,
+    pub transfer_throttle: Arc<RwLock<ProgressThrottle>>,
+    pub transfer_last_activity: Arc<RwLock<HashMap<String, Instant>>>,
     pub pending_uploads: Arc<RwLock<HashMap<String, PendingChunkedUpload>>>,
     pub offered_downloads: Arc<RwLock<HashMap<String, OfferedDownload>>>,
     pub activities: Arc<RwLock<VecDeque<ActivityItem>>>,
     pub last_clipboard: Arc<RwLock<Option<ClipboardPayload>>>,
     pub last_clipboard_hash: Arc<RwLock<Option<String>>>,
+    pub clipboard_suppress_until: Arc<RwLock<Option<Instant>>>,
     pub chat_messages: Arc<RwLock<Vec<ChatMessage>>>,
     pub notifications: Arc<RwLock<Vec<NotificationItem>>>,
     pub sms_threads: Arc<RwLock<Vec<SmsThread>>>,
@@ -146,11 +204,17 @@ impl AppState {
         let local_proxy_token = generate_hex_token();
         let initial_port = settings.port;
         let (mirror_frame_tx, _) = watch::channel(None);
+        let http_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .expect("build shared reqwest client");
 
         Self {
             pc_id,
             data_dir,
             local_proxy_token,
+            http_client,
             server_port: Arc::new(RwLock::new(initial_port)),
             mdns_active: Arc::new(RwLock::new(false)),
             settings: Arc::new(RwLock::new(settings)),
@@ -159,13 +223,18 @@ impl AppState {
             paired_devices: Arc::new(RwLock::new(paired_devices)),
             connected_device: Arc::new(RwLock::new(None)),
             active_ws_tx: Arc::new(RwLock::new(None)),
+            active_ws_conn_id: Arc::new(AtomicU64::new(0)),
+            ws_conn_seq: Arc::new(AtomicU64::new(0)),
             transfers: Arc::new(RwLock::new(HashMap::new())),
             transfer_order: Arc::new(RwLock::new(VecDeque::new())),
+            transfer_throttle: Arc::new(RwLock::new(ProgressThrottle::new(Duration::from_millis(100)))),
+            transfer_last_activity: Arc::new(RwLock::new(HashMap::new())),
             pending_uploads: Arc::new(RwLock::new(HashMap::new())),
             offered_downloads: Arc::new(RwLock::new(HashMap::new())),
             activities: Arc::new(RwLock::new(VecDeque::new())),
             last_clipboard: Arc::new(RwLock::new(None)),
             last_clipboard_hash: Arc::new(RwLock::new(None)),
+            clipboard_suppress_until: Arc::new(RwLock::new(None)),
             chat_messages: Arc::new(RwLock::new(chat_messages)),
             notifications: Arc::new(RwLock::new(Vec::new())),
             sms_threads: Arc::new(RwLock::new(Vec::new())),
@@ -228,6 +297,29 @@ impl AppState {
     }
 
     pub async fn upsert_transfer(&self, record: TransferRecord) {
+        self.upsert_transfer_throttled(record).await;
+    }
+
+    pub async fn upsert_transfer_throttled(&self, record: TransferRecord) {
+        let now = Instant::now();
+        let should_emit = {
+            let mut throttle = self.transfer_throttle.write().await;
+            throttle.should_emit(
+                &record.transfer_id,
+                &record.status,
+                record.bytes_transferred,
+                record.size_bytes,
+                now,
+            )
+        };
+        {
+            let mut activity = self.transfer_last_activity.write().await;
+            if is_terminal_transfer_status(&record.status) {
+                activity.remove(&record.transfer_id);
+            } else {
+                activity.insert(record.transfer_id.clone(), now);
+            }
+        }
         {
             let mut map = self.transfers.write().await;
             let is_new = !map.contains_key(&record.transfer_id);
@@ -238,11 +330,122 @@ impl AppState {
                 while order.len() > 100 {
                     if let Some(old_id) = order.pop_back() {
                         map.remove(&old_id);
+                        self.transfer_last_activity.write().await.remove(&old_id);
                     }
                 }
             }
         }
-        self.emit_event("continuum://transfer-updated", record);
+        if should_emit {
+            self.emit_event("continuum://transfer-updated", record);
+        }
+    }
+
+    pub async fn fail_transfer(&self, transfer_id: &str, reason: &str) {
+        if let Some(pending) = self.pending_uploads.write().await.remove(transfer_id) {
+            let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+        }
+        if let Some(offer) = self.offered_downloads.write().await.remove(transfer_id) {
+            if offer.is_temp_archive {
+                let _ = tokio::fs::remove_file(&offer.file_path).await;
+            }
+        }
+        let existing = self.transfers.read().await.get(transfer_id).cloned();
+        if let Some(mut rec) = existing {
+            if !is_terminal_transfer_status(&rec.status) {
+                rec.status = "failed".to_string();
+                rec.speed_bytes_per_sec = 0.0;
+                rec.eta_seconds = None;
+                rec.error = Some(reason.to_string());
+                rec.updated_at = now_iso();
+                self.upsert_transfer_throttled(rec).await;
+            }
+        } else {
+            self.transfer_last_activity.write().await.remove(transfer_id);
+        }
+    }
+
+    pub async fn fail_inflight_transfers_on_disconnect(&self, reason: &str) -> usize {
+        let mut ids_to_fail: Vec<String> = {
+            let map = self.transfers.read().await;
+            map.values()
+                .filter(|r| {
+                    r.status == "inProgress" || (r.status == "queued" && r.direction == "download")
+                })
+                .map(|r| r.transfer_id.clone())
+                .collect()
+        };
+        let orphan_uploads: Vec<String> = self
+            .pending_uploads
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect();
+        for id in orphan_uploads {
+            if !ids_to_fail.contains(&id) {
+                ids_to_fail.push(id);
+            }
+        }
+        let count = ids_to_fail.len();
+        for id in ids_to_fail {
+            self.fail_transfer(&id, reason).await;
+        }
+        count
+    }
+
+    pub async fn reap_stale_transfers(
+        &self,
+        upload_idle_timeout: Duration,
+        download_idle_timeout: Duration,
+    ) -> usize {
+        let now = Instant::now();
+        let mut to_fail: Vec<(String, &'static str)> = Vec::new();
+        let pending_ids: Vec<String> = {
+            let uploads = self.pending_uploads.read().await;
+            for (id, entry) in uploads.iter() {
+                if now.duration_since(entry.last_activity) >= upload_idle_timeout {
+                    to_fail.push((id.clone(), "Transfer timed out (no data received)"));
+                }
+            }
+            uploads.keys().cloned().collect()
+        };
+        {
+            let map = self.transfers.read().await;
+            let activity = self.transfer_last_activity.read().await;
+            for (id, rec) in map.iter() {
+                if is_terminal_transfer_status(&rec.status) || pending_ids.contains(id) {
+                    continue;
+                }
+                let Some(last) = activity.get(id) else {
+                    continue;
+                };
+                let elapsed = now.duration_since(*last);
+                if rec.status == "inProgress" && elapsed >= download_idle_timeout {
+                    to_fail.push((id.clone(), "Transfer timed out"));
+                } else if rec.status == "queued" && elapsed >= download_idle_timeout * 2 {
+                    to_fail.push((id.clone(), "Transfer expired before acceptance"));
+                }
+            }
+        }
+        let count = to_fail.len();
+        for (id, reason) in to_fail {
+            self.fail_transfer(&id, reason).await;
+        }
+        count
+    }
+
+    pub async fn connected_device_label(&self) -> String {
+        match self
+            .connected_device
+            .read()
+            .await
+            .as_ref()
+            .and_then(|d| d.platform.as_deref())
+        {
+            Some("android") => "Android".to_string(),
+            Some("ios") => "iPhone".to_string(),
+            _ => "Phone".to_string(),
+        }
     }
 
     pub async fn list_transfers(&self) -> Vec<TransferRecord> {
@@ -861,5 +1064,29 @@ mod tests {
         // Unpair revokes token
         assert!(state2.unpair_device("ios-1").await);
         assert!(state2.validate_bearer_token(&dev.token).await.is_none());
+    }
+
+    #[test]
+    fn progress_throttle_respects_interval_and_flushes_boundaries() {
+        let mut throttle = ProgressThrottle::new(Duration::from_millis(100));
+        let t0 = Instant::now();
+
+        // 0% initial emission always passes
+        assert!(throttle.should_emit("tx-1", "inProgress", 0, 1000, t0));
+        // Rapid intermediate updates within 100ms are suppressed
+        assert!(!throttle.should_emit("tx-1", "inProgress", 100, 1000, t0 + Duration::from_millis(20)));
+        assert!(!throttle.should_emit("tx-1", "inProgress", 200, 1000, t0 + Duration::from_millis(80)));
+        // Update at/after 100ms passes
+        assert!(throttle.should_emit("tx-1", "inProgress", 300, 1000, t0 + Duration::from_millis(100)));
+        // 100% completion bytes flush immediately even within throttle window
+        assert!(throttle.should_emit("tx-1", "inProgress", 1000, 1000, t0 + Duration::from_millis(120)));
+        // Terminal states always flush immediately and clear tracking
+        assert!(throttle.should_emit("tx-1", "completed", 1000, 1000, t0 + Duration::from_millis(121)));
+        // Next transfer with same ID starts fresh immediately
+        assert!(throttle.should_emit("tx-1", "queued", 0, 500, t0 + Duration::from_millis(122)));
+        // Status change flushes immediately
+        assert!(throttle.should_emit("tx-1", "inProgress", 0, 500, t0 + Duration::from_millis(123)));
+        // Failed status flushes immediately
+        assert!(throttle.should_emit("tx-1", "failed", 10, 500, t0 + Duration::from_millis(124)));
     }
 }

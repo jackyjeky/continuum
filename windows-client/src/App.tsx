@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type {
   AppSettings,
@@ -11,6 +11,11 @@ import type {
   TransferRecord,
 } from "./types/continuum";
 import { continuumApi } from "./lib/tauriBridge";
+import {
+  createProgressThrottler,
+  isTerminalTransferStatus,
+  upsertTransferRecord,
+} from "./lib/transferState";
 import { Sidebar } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
 import { NotificationsView } from "./components/NotificationsView";
@@ -31,6 +36,9 @@ export function App() {
   const [smsMessagesByThread, setSmsMessagesByThread] = useState<Record<string, SmsMessage[]>>({});
   const [lastReplyResult, setLastReplyResult] = useState<NotificationReplyResult | null>(null);
   const [lastSmsSendResult, setLastSmsSendResult] = useState<SmsSendResult | null>(null);
+  const transferThrottlerRef = useRef(createProgressThrottler(100));
+  const pendingTransferTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingTransferRecordsRef = useRef<Map<string, TransferRecord>>(new Map());
 
   useEffect(() => {
     sectionRef.current = section;
@@ -43,6 +51,15 @@ export function App() {
   useEffect(() => {
     let mounted = true;
     let unlisteners: Array<() => void> = [];
+    const throttler = transferThrottlerRef.current;
+    const timers = pendingTransferTimersRef.current;
+    const pendingRecs = pendingTransferRecordsRef.current;
+
+    const applyTransfer = (rec: TransferRecord) => {
+      setState((prev) =>
+        prev ? { ...prev, transfers: upsertTransferRecord(prev.transfers, rec) } : prev
+      );
+    };
 
     continuumApi.getBootstrapState().then((data) => {
       if (mounted) setState(data);
@@ -71,14 +88,29 @@ export function App() {
           setState((prev) => (prev ? { ...prev, pairedDevices } : prev));
         },
         onTransferUpdated: (rec: TransferRecord) => {
-          setState((prev) => {
-            if (!prev) return prev;
-            const exists = prev.transfers.some((t) => t.transferId === rec.transferId);
-            const transfers = exists
-              ? prev.transfers.map((t) => (t.transferId === rec.transferId ? rec : t))
-              : [rec, ...prev.transfers];
-            return { ...prev, transfers };
-          });
+          const id = rec.transferId;
+          if (throttler.shouldEmit(rec)) {
+            const existingTimer = timers.get(id);
+            if (existingTimer !== undefined) {
+              window.clearTimeout(existingTimer);
+              timers.delete(id);
+            }
+            pendingRecs.delete(id);
+            applyTransfer(rec);
+          } else if (!isTerminalTransferStatus(rec.status)) {
+            pendingRecs.set(id, rec);
+            if (!timers.has(id)) {
+              const handle = window.setTimeout(() => {
+                timers.delete(id);
+                const latest = pendingRecs.get(id);
+                pendingRecs.delete(id);
+                if (mounted && latest) {
+                  applyTransfer(latest);
+                }
+              }, 100);
+              timers.set(id, handle);
+            }
+          }
         },
         onClipboardUpdated: (lastClipboard) => {
           setState((prev) => (prev ? { ...prev, lastClipboard } : prev));
@@ -166,6 +198,9 @@ export function App() {
 
     return () => {
       mounted = false;
+      timers.forEach((handle) => window.clearTimeout(handle));
+      timers.clear();
+      pendingRecs.clear();
       unlisteners.forEach((fn) => fn());
     };
   }, []);
@@ -241,17 +276,21 @@ export function App() {
     await continuumApi.sendUrlToIphone(url);
   };
 
-  const handleSendFiles = async () => {
+  const handleSendFiles = useCallback(async () => {
     await continuumApi.pickAndSendFiles();
-  };
+  }, []);
 
-  const handleSendFolder = async () => {
+  const handleSendFolder = useCallback(async () => {
     await continuumApi.pickAndSendFolder();
-  };
+  }, []);
 
-  const handleCancelTransfer = async (id: string) => {
+  const handleCancelTransfer = useCallback(async (id: string) => {
     await continuumApi.cancelTransfer(id);
-  };
+  }, []);
+
+  const handleSelectSection = useCallback((next: NavSection) => {
+    setSection(next);
+  }, []);
 
   const handleTestMedia = async (command: string) => {
     await continuumApi.triggerLocalMediaTest(command);
@@ -324,7 +363,7 @@ export function App() {
     <div className="h-full w-full flex overflow-hidden bg-[var(--continuum-bg)] text-[var(--continuum-text)]">
       <Sidebar
         activeSection={section}
-        onSelect={setSection}
+        onSelect={handleSelectSection}
         connectedDevice={state.connectedDevice}
         serverPort={state.serverPort}
         mdnsActive={state.mdnsActive}
@@ -357,7 +396,7 @@ export function App() {
                   onPushClipboard={handlePushClip}
                   onPullClipboard={handlePullClip}
                   onSendUrl={handleSendUrl}
-                  onNavigate={setSection}
+                  onNavigate={handleSelectSection}
                 />
               )}
               {section === "notifications" && (
@@ -413,6 +452,7 @@ export function App() {
               {section === "transfers" && (
                 <TransfersView
                   transfers={state.transfers}
+                  connectedDevice={state.connectedDevice}
                   isDragOver={isDragOver}
                   onSendFiles={handleSendFiles}
                   onSendFolder={handleSendFolder}

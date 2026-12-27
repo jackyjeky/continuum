@@ -45,6 +45,7 @@ export function NotificationsView({
   const [refreshing, setRefreshing] = useState(false);
 
   const isAndroid = connectedDevice?.platform === "android";
+  const isStandardEdition = isAndroid && connectedDevice?.capabilities?.edition === "standard";
   const listenerReady = connectedDevice?.capabilities?.notifications ?? false;
 
   const apps = useMemo(() => {
@@ -98,7 +99,7 @@ export function NotificationsView({
         <button
           type="button"
           onClick={() => void handleRefresh()}
-          disabled={!connectedDevice || !isAndroid}
+          disabled={!connectedDevice || !isAndroid || isStandardEdition}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium hairline-border bg-[var(--continuum-card)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -130,6 +131,21 @@ export function NotificationsView({
           <h3 className="text-[16px] font-semibold">Inline Notification Reply is Android-only</h3>
           <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-md">
             iOS restricts third-party apps from reading system notifications or invoking RemoteInput. Use Windows Bluetooth ANCS for iPhone alerts.
+          </p>
+        </div>
+      ) : isStandardEdition ? (
+        <div
+          className="rounded-3xl p-8 hairline-border text-center flex flex-col items-center gap-2"
+          style={{ backgroundColor: "var(--continuum-card)" }}
+        >
+          <div className="w-12 h-12 rounded-2xl bg-[#FF9500]/12 text-[#FF9500] flex items-center justify-center mb-1">
+            <BellOff className="w-6 h-6" />
+          </div>
+          <h3 className="text-[16px] font-semibold">Notification Mirroring requires Full Edition</h3>
+          <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-lg leading-relaxed">
+            Your device is running <strong>Continuum-Android.apk</strong> (Standard Edition), which omits{" "}
+            <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">NotificationListenerService</code>, SMS, and Accessibility so Google Play Protect allows direct sideloading.
+            Install <strong>Continuum-Android-FullSMS.apk</strong> via ADB to enable phone-to-PC notification mirroring and inline replies.
           </p>
         </div>
       ) : !listenerReady ? (

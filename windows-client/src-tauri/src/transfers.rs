@@ -197,6 +197,7 @@ pub async fn offer_paths_to_iphone(
                 size_bytes,
                 file_path: serve_path.clone(),
                 is_temp_archive: is_folder_archive,
+                created_at: std::time::Instant::now(),
             },
         );
 
@@ -217,7 +218,7 @@ pub async fn offer_paths_to_iphone(
             created_at: now.clone(),
             updated_at: now,
         };
-        state.upsert_transfer(record.clone()).await;
+        state.upsert_transfer_throttled(record.clone()).await;
 
         let sent = state
             .send_ws(WsMessage::TransferOffer {
@@ -230,16 +231,17 @@ pub async fn offer_paths_to_iphone(
             })
             .await;
 
+        let label = state.connected_device_label().await;
         if sent {
             state
-                .record_activity("transfer", "Offered file to iPhone", &file_name)
+                .record_activity("transfer", &format!("Offered file to {label}"), &file_name)
                 .await;
         } else {
             state
                 .record_activity(
                     "transfer",
-                    "Queued for iPhone (offline)",
-                    &format!("{file_name} — connect iPhone to accept"),
+                    &format!("Queued for {label} (offline)"),
+                    &format!("{file_name} — connect {label} to accept"),
                 )
                 .await;
         }

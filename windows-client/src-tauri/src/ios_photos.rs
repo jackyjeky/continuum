@@ -21,32 +21,26 @@ pub struct DownloadedMediaResult {
     pub transfer_ids: Vec<String>,
 }
 
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-        .expect("build reqwest client")
-}
-
 pub async fn fetch_ios_albums(state: &AppState) -> Result<AlbumsResponse, String> {
+    let label = state.connected_device_label().await;
     let (peer_ip, media_port, token) = state
         .paired_media_target()
         .await
-        .ok_or_else(|| "iPhone Photo Library server is inactive. Open Continuum on your iPhone to browse photos.".to_string())?;
+        .ok_or_else(|| format!("{label} Photo Library server is inactive. Open Continuum on your {label} to browse photos."))?;
     let url = format!("http://{peer_ip}:{media_port}/media/v1/albums");
-    let resp = http_client()
+    let resp = state
+        .http_client
         .get(&url)
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| format!("Failed to reach iPhone media server: {e}"))?;
+        .map_err(|e| format!("Failed to reach {label} media server: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("iPhone returned HTTP {}", resp.status()));
+        return Err(format!("{label} returned HTTP {}", resp.status()));
     }
     resp.json::<AlbumsResponse>()
         .await
-        .map_err(|e| format!("Invalid albums payload from iPhone: {e}"))
+        .map_err(|e| format!("Invalid albums payload from {label}: {e}"))
 }
 
 pub async fn fetch_ios_assets(
@@ -55,26 +49,28 @@ pub async fn fetch_ios_assets(
     offset: usize,
     limit: usize,
 ) -> Result<AssetsPageResponse, String> {
+    let label = state.connected_device_label().await;
     let (peer_ip, media_port, token) = state
         .paired_media_target()
         .await
-        .ok_or_else(|| "iPhone Photo Library server is inactive. Keep Continuum open in the foreground on iPhone.".to_string())?;
+        .ok_or_else(|| format!("{label} Photo Library server is inactive. Keep Continuum open in the foreground on your {label}."))?;
     let encoded_album = utf8_percent_encode(album_id, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "http://{peer_ip}:{media_port}/media/v1/albums/{encoded_album}/assets?offset={offset}&limit={limit}"
     );
-    let resp = http_client()
+    let resp = state
+        .http_client
         .get(&url)
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| format!("Failed to load iPhone assets: {e}"))?;
+        .map_err(|e| format!("Failed to load {label} assets: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("iPhone returned HTTP {}", resp.status()));
+        return Err(format!("{label} returned HTTP {}", resp.status()));
     }
     resp.json::<AssetsPageResponse>()
         .await
-        .map_err(|e| format!("Invalid assets payload from iPhone: {e}"))
+        .map_err(|e| format!("Invalid assets payload from {label}: {e}"))
 }
 
 async fn download_component(
@@ -82,23 +78,25 @@ async fn download_component(
     asset: &PhotoAssetDTO,
     component: &str,
 ) -> Result<(String, String), String> {
+    let label = state.connected_device_label().await;
     let (peer_ip, media_port, token) = state
         .paired_media_target()
         .await
-        .ok_or_else(|| "iPhone Photo Library server is inactive.".to_string())?;
+        .ok_or_else(|| format!("{label} Photo Library server is inactive."))?;
 
     let encoded_id = utf8_percent_encode(&asset.id, NON_ALPHANUMERIC).to_string();
     let url = format!(
         "http://{peer_ip}:{media_port}/media/v1/assets/{encoded_id}/original?component={component}"
     );
-    let resp = http_client()
+    let resp = state
+        .http_client
         .get(&url)
         .bearer_auth(&token)
         .send()
         .await
         .map_err(|e| format!("Failed to download media component: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("iPhone media download failed: HTTP {}", resp.status()));
+        return Err(format!("{label} media download failed: HTTP {}", resp.status()));
     }
 
     let raw_name = resp
@@ -141,54 +139,76 @@ async fn download_component(
         created_at,
         updated_at: now_iso(),
     };
-    state.upsert_transfer(record.clone()).await;
+    state.upsert_transfer_throttled(record.clone()).await;
 
-    let mut file = tokio::fs::File::create(&dest_path)
-        .await
-        .map_err(|e| format!("Failed to create destination file: {e}"))?;
+    let mut file = match tokio::fs::File::create(&dest_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            record.status = "failed".to_string();
+            record.error = Some(e.to_string());
+            record.updated_at = now_iso();
+            state.upsert_transfer_throttled(record).await;
+            return Err(format!("Failed to create destination file: {e}"));
+        }
+    };
 
     let mut stream = resp.bytes_stream();
     let started = Instant::now();
     let mut downloaded: u64 = 0;
-    let mut last_emit = Instant::now();
 
     while let Some(chunk_res) = stream.next().await {
         let chunk = match chunk_res {
             Ok(c) => c,
             Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&dest_path).await;
                 record.status = "failed".to_string();
+                record.speed_bytes_per_sec = 0.0;
+                record.eta_seconds = None;
                 record.error = Some(e.to_string());
                 record.updated_at = now_iso();
-                state.upsert_transfer(record).await;
-                let _ = tokio::fs::remove_file(&dest_path).await;
+                state.upsert_transfer_throttled(record).await;
                 return Err(format!("Stream interrupted: {e}"));
             }
         };
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Disk write error: {e}"))?;
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&dest_path).await;
+            record.status = "failed".to_string();
+            record.speed_bytes_per_sec = 0.0;
+            record.eta_seconds = None;
+            record.error = Some(e.to_string());
+            record.updated_at = now_iso();
+            state.upsert_transfer_throttled(record).await;
+            return Err(format!("Disk write error: {e}"));
+        }
         downloaded += chunk.len() as u64;
 
-        if last_emit.elapsed().as_millis() >= 120 {
-            let elapsed = started.elapsed().as_secs_f64().max(0.001);
-            let speed = downloaded as f64 / elapsed;
-            record.bytes_transferred = downloaded;
-            record.size_bytes = total_bytes.max(downloaded);
-            record.speed_bytes_per_sec = speed;
-            record.eta_seconds = if total_bytes > downloaded && speed > 0.0 {
-                Some((total_bytes - downloaded) as f64 / speed)
-            } else {
-                None
-            };
-            record.updated_at = now_iso();
-            state.upsert_transfer(record.clone()).await;
-            last_emit = Instant::now();
-        }
+        let elapsed = started.elapsed().as_secs_f64().max(0.001);
+        let speed = downloaded as f64 / elapsed;
+        record.bytes_transferred = downloaded;
+        record.size_bytes = total_bytes.max(downloaded);
+        record.speed_bytes_per_sec = speed;
+        record.eta_seconds = if total_bytes > downloaded && speed > 0.0 {
+            Some((total_bytes - downloaded) as f64 / speed)
+        } else {
+            None
+        };
+        record.updated_at = now_iso();
+        state.upsert_transfer_throttled(record.clone()).await;
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("Disk flush error: {e}"))?;
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        record.status = "failed".to_string();
+        record.speed_bytes_per_sec = 0.0;
+        record.eta_seconds = None;
+        record.error = Some(e.to_string());
+        record.updated_at = now_iso();
+        state.upsert_transfer_throttled(record).await;
+        return Err(format!("Disk flush error: {e}"));
+    }
 
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     record.bytes_transferred = downloaded;
@@ -197,7 +217,7 @@ async fn download_component(
     record.eta_seconds = Some(0.0);
     record.status = "completed".to_string();
     record.updated_at = now_iso();
-    state.upsert_transfer(record).await;
+    state.upsert_transfer_throttled(record).await;
 
     Ok((transfer_id, dest_path.to_string_lossy().to_string()))
 }
@@ -221,13 +241,14 @@ pub async fn download_ios_asset(
         }
     }
 
+    let label = state.connected_device_label().await;
     let summary = if saved_paths.len() == 2 {
         format!("{} (Live Photo pair)", asset.filename)
     } else {
         asset.filename.clone()
     };
     state
-        .record_activity("photo", "Saved from iPhone Photos", &summary)
+        .record_activity("photo", &format!("Saved from {label} Photos"), &summary)
         .await;
 
     Ok(DownloadedMediaResult {

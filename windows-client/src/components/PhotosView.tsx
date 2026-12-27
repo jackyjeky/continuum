@@ -18,6 +18,7 @@ import type {
   PhotoAssetDTO,
 } from "../types/continuum";
 import { continuumApi, formatBytes } from "../lib/tauriBridge";
+import { getPlatformLabels } from "../lib/platformLabels";
 
 interface PhotosViewProps {
   connectedDevice: ConnectedDeviceStatus | null;
@@ -166,13 +167,15 @@ export function PhotosView({
     setTimeout(() => setNotice(null), 3200);
   };
 
+  const labels = getPlatformLabels(connectedDevice);
+
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="font-display text-[30px] font-bold tracking-tight">Photos</h2>
           <p className="text-[14px] text-[var(--continuum-text-secondary)] mt-0.5">
-            Direct PhotoKit stream over LAN — Photos, Videos &amp; Live Photos (no iCloud)
+            {labels.photosSubtitle}
           </p>
         </div>
 
@@ -223,10 +226,10 @@ export function PhotosView({
             <Smartphone className="w-8 h-8" strokeWidth={1.6} />
           </div>
           <h3 className="font-display text-[20px] font-semibold">
-            Open Continuum on your iPhone
+            {labels.photosEmptyTitle}
           </h3>
           <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-md mt-2 leading-relaxed">
-            Due to iOS sandbox rules, direct Photo Library streaming runs while Continuum is open in the foreground on your iPhone. Grant Photo Library access once, and every album—including <strong>Videos</strong> and <strong>Live Photos</strong>—appears here instantly without iCloud.
+            {labels.photosEmptyBody}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2 text-[11px] font-medium text-[var(--continuum-text-secondary)]">
             <span className="px-3 py-1 rounded-full hairline-border bg-[var(--continuum-surface-muted)]">

@@ -22,6 +22,7 @@ import type {
   PairingCodeInfo,
 } from "../types/continuum";
 import { formatRelativeTime } from "../lib/tauriBridge";
+import { formatOsVersion, getPlatformLabels } from "../lib/platformLabels";
 
 interface OverviewViewProps {
   pcName: string;
@@ -50,6 +51,7 @@ export function OverviewView({
   onSendUrl,
   onNavigate,
 }: OverviewViewProps) {
+  const labels = getPlatformLabels(connectedDevice);
   const [urlInput, setUrlInput] = useState("");
   const [refreshingPin, setRefreshingPin] = useState(false);
   const [urlFeedback, setUrlFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -106,7 +108,7 @@ export function OverviewView({
         : `https://${urlInput.trim()}`;
       await onSendUrl(normalized);
       setUrlInput("");
-      setUrlFeedback({ ok: true, msg: "Link handed off to iPhone" });
+      setUrlFeedback({ ok: true, msg: `Link handed off to ${labels.shortLabel}` });
     } catch (err) {
       setUrlFeedback({ ok: false, msg: String(err) });
     }
@@ -130,7 +132,7 @@ export function OverviewView({
         </div>
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full hairline-border text-[12px] font-medium bg-[var(--continuum-card)]">
           <ShieldCheck className="w-3.5 h-3.5 text-[#34C759] dark:text-[#30D158]" />
-          <span>{mdnsActive ? "Bonjour active on LAN" : "Manual LAN pairing ready"}</span>
+          <span>{mdnsActive ? "Local discovery active on LAN" : "Manual LAN pairing ready"}</span>
         </div>
       </header>
 
@@ -150,7 +152,7 @@ export function OverviewView({
                   {connectedDevice.deviceName}
                 </div>
                 <div className="text-[13px] text-[var(--continuum-text-secondary)] mt-0.5 tabular-nums">
-                  iOS {connectedDevice.iosVersion} · {connectedDevice.peerIp}
+                  {formatOsVersion(connectedDevice.platform, connectedDevice.iosVersion)} · {connectedDevice.peerIp}
                   {connectedDevice.rttMs != null ? ` · ${connectedDevice.rttMs} ms RTT` : ""}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 mt-2">
@@ -166,7 +168,7 @@ export function OverviewView({
                   >
                     {connectedDevice.mediaServerActive
                       ? "Photo Library live"
-                      : "Open iOS app for Photos"}
+                      : labels.photosBadgeInactive}
                   </span>
                 </div>
               </div>
@@ -198,17 +200,17 @@ export function OverviewView({
                 aria-label="Continuum pairing QR code"
               />
               <span className="text-[11px] text-[var(--continuum-text-secondary)] mt-2.5 tabular-nums">
-                Scan in Continuum iOS app
+                Scan in Continuum mobile app
               </span>
             </div>
 
             <div className="space-y-4">
               <div>
                 <h3 className="font-display text-[20px] font-semibold tracking-tight">
-                  Pair your iPhone
+                  Pair your phone
                 </h3>
                 <p className="text-[13px] text-[var(--continuum-text-secondary)] mt-1 max-w-lg leading-relaxed">
-                  Keep both devices on the same Wi-Fi network. Open <strong>Continuum</strong> on your iPhone to auto-discover <span className="font-medium text-[var(--continuum-text)]">{pcName}</span> via Bonjour, then scan the QR code or enter the 6-digit PIN.
+                  Keep both devices on the same Wi-Fi network. Open <strong>Continuum</strong> on your Android phone or iPhone to auto-discover <span className="font-medium text-[var(--continuum-text)]">{pcName}</span>, then scan the QR code or enter the 6-digit PIN.
                 </p>
               </div>
 
@@ -348,12 +350,12 @@ export function OverviewView({
               <div>
                 <h3 className="text-[15px] font-semibold">URL Handoff</h3>
                 <p className="text-[11px] text-[var(--continuum-text-secondary)]">
-                  Works with Apple Shortcuts &amp; Share Sheet
+                  Works with Android Share &amp; iOS Shortcuts
                 </p>
               </div>
             </div>
             <p className="text-[12px] text-[var(--continuum-text-secondary)] mt-4 leading-relaxed">
-              Send any <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">http://</code> or <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">https://</code> link to open immediately on your iPhone, or trigger <strong>Open URL on Windows</strong> from iOS Shortcuts.
+              {labels.urlHandoffDescription}
             </p>
           </div>
 
@@ -363,7 +365,7 @@ export function OverviewView({
                 type="text"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="https://apple.com"
+                placeholder="https://example.com"
                 className="flex-1 px-3.5 py-2 rounded-xl text-[13px] hairline-border bg-[var(--continuum-surface-muted)] text-[var(--continuum-text)] placeholder:text-[var(--continuum-text-secondary)]/70 focus:outline-none focus:ring-2 focus:ring-[#007AFF]/40"
               />
               <button
@@ -399,7 +401,7 @@ export function OverviewView({
         </div>
         {activities.length === 0 ? (
           <div className="px-5 py-8 text-center text-[13px] text-[var(--continuum-text-secondary)]">
-            No activity yet. Pair your iPhone to start syncing over Wi-Fi.
+            No activity yet. Pair your phone to start syncing over Wi-Fi.
           </div>
         ) : (
           <ul className="divide-y divide-[var(--continuum-border)] max-h-[260px] overflow-y-auto">

@@ -55,6 +55,7 @@ export function SmsView({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const isAndroid = connectedDevice?.platform === "android";
+  const isStandardEdition = isAndroid && connectedDevice?.capabilities?.edition === "standard";
   const smsReady = connectedDevice?.capabilities?.sms ?? false;
 
   const filteredThreads = useMemo(() => {
@@ -148,7 +149,7 @@ export function SmsView({
           </button>
           <button
             type="button"
-            disabled={!isAndroid}
+            disabled={!isAndroid || isStandardEdition}
             onClick={() => void handleRefresh()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[13px] font-medium hairline-border bg-[var(--continuum-card)] disabled:opacity-45 transition cursor-pointer"
           >
@@ -178,6 +179,20 @@ export function SmsView({
           <h3 className="text-[16px] font-semibold">Direct SMS Sync is Android-only</h3>
           <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-md">
             Apple blocks third-party iOS apps from accessing the SMS/iMessage database. Pair your iPhone via Windows Bluetooth MAP for basic SMS relay.
+          </p>
+        </div>
+      ) : isStandardEdition ? (
+        <div
+          className="rounded-3xl p-8 hairline-border text-center flex flex-col items-center gap-2"
+          style={{ backgroundColor: "var(--continuum-card)" }}
+        >
+          <MessageCircle className="w-7 h-7 text-[#FF9500] mb-1" />
+          <h3 className="text-[16px] font-semibold">SMS Sync requires Full Edition</h3>
+          <p className="text-[13px] text-[var(--continuum-text-secondary)] max-w-lg leading-relaxed">
+            Your device is running <strong>Continuum-Android.apk</strong> (Standard Edition), which omits{" "}
+            <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">READ_SMS</code> /{" "}
+            <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">SEND_SMS</code> so Google Play Protect allows direct sideloading.
+            Install <strong>Continuum-Android-FullSMS.apk</strong> via ADB for SMS inbox sync and replies.
           </p>
         </div>
       ) : (

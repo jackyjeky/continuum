@@ -15,6 +15,7 @@ import type {
   ConnectedDeviceStatus,
   RemoteStats,
 } from "../types/continuum";
+import { getPlatformLabels } from "../lib/platformLabels";
 
 interface RemoteViewProps {
   settings: AppSettings;
@@ -78,6 +79,7 @@ export function RemoteView({
   onUpdateSettings,
   onTestMedia,
 }: RemoteViewProps) {
+  const labels = getPlatformLabels(connectedDevice);
   const mediaButtons = [
     { id: "previous", label: "Previous", icon: SkipBack },
     { id: "playPause", label: "Play / Pause", icon: Play },
@@ -92,7 +94,7 @@ export function RemoteView({
       <header>
         <h2 className="font-display text-[30px] font-bold tracking-tight">Remote Control</h2>
         <p className="text-[14px] text-[var(--continuum-text-secondary)] mt-0.5">
-          Low-latency iPhone trackpad, keyboard, media &amp; power controls via WebSocket
+          Low-latency {labels.shortLabel.toLowerCase()} trackpad, keyboard, media &amp; power controls via WebSocket
         </p>
       </header>
 
@@ -105,12 +107,14 @@ export function RemoteView({
             </div>
             <div>
               <div className="text-[15px] font-semibold">
-                {connectedDevice ? `Ready for ${connectedDevice.deviceName}` : "Awaiting iPhone Connection"}
+                {connectedDevice
+                  ? `Ready for ${connectedDevice.deviceName}`
+                  : labels.remoteAwaitingTitle}
               </div>
               <div className="text-[12px] text-[var(--continuum-text-secondary)]">
                 {remoteStats.lastEvent
                   ? `Last event: ${remoteStats.lastEvent}`
-                  : "Open the Remote tab on your iPhone to steer this PC"}
+                  : `Open the Remote tab on ${labels.devicePhrase} to steer this PC`}
               </div>
             </div>
           </div>
@@ -143,7 +147,7 @@ export function RemoteView({
             <div>
               <div className="text-[13px] font-medium">Trackpad Sensitivity</div>
               <div className="text-[12px] text-[var(--continuum-text-secondary)]">
-                Scales relative pointer movement received from iPhone
+                Scales relative pointer movement received from {labels.devicePhrase}
               </div>
             </div>
             <span className="text-[13px] font-semibold tabular-nums text-[#007AFF] dark:text-[#0A84FF]">
@@ -168,13 +172,13 @@ export function RemoteView({
 
         <ToggleRow
           title="Natural Scrolling"
-          description="Matches macOS / iOS trackpad scroll direction"
+          description="Matches phone touch & trackpad scroll direction"
           checked={settings.naturalScroll}
           onChange={(naturalScroll) => void onUpdateSettings({ ...settings, naturalScroll })}
         />
         <ToggleRow
           title="Allow Remote Keyboard"
-          description="Accept typed text and modifier shortcut keys from iPhone"
+          description={`Accept typed text and modifier shortcut keys from ${labels.devicePhrase}`}
           checked={settings.allowRemoteKeyboard}
           onChange={(allowRemoteKeyboard) =>
             void onUpdateSettings({ ...settings, allowRemoteKeyboard })
@@ -182,7 +186,7 @@ export function RemoteView({
         />
         <ToggleRow
           title="Allow Remote Media Controls"
-          description="Accept playback and system volume commands via WebSocket and AppIntents"
+          description="Accept playback and system volume commands via WebSocket and Shortcuts"
           checked={settings.allowRemoteMedia}
           onChange={(allowRemoteMedia) =>
             void onUpdateSettings({ ...settings, allowRemoteMedia })
@@ -190,7 +194,7 @@ export function RemoteView({
         />
         <ToggleRow
           title="Allow Remote Lock & Sleep"
-          description="Enables iPhone to lock or suspend this Windows PC (off by default for safety)"
+          description={`Enables ${labels.devicePhrase} to lock or suspend this Windows PC (off by default for safety)`}
           checked={settings.allowRemotePower}
           danger
           onChange={(allowRemotePower) =>

@@ -16,7 +16,9 @@ pub fn hash_clipboard(payload: &ClipboardPayload) -> String {
     let mut hasher = Sha256::new();
     hasher.update(payload.kind.as_bytes());
     if let Some(t) = &payload.text {
-        hasher.update(t.as_bytes());
+        // Normalize Windows CRLF -> LF so round-tripped clipboard text never echoes back.
+        let normalized = t.replace("\r\n", "\n");
+        hasher.update(normalized.as_bytes());
     }
     if let Some(b) = &payload.image_base64 {
         hasher.update(b.as_bytes());
@@ -99,11 +101,17 @@ pub fn write_system_clipboard(payload: &ClipboardPayload) -> Result<(), String> 
 
 pub async fn apply_incoming_clipboard(state: &AppState, payload: ClipboardPayload, source: &str) -> Result<(), String> {
     let hash = hash_clipboard(&payload);
-    // Mark hash before writing so the polling watcher never echoes it back
+    // Mark hash & suppression window before writing so the polling watcher never echoes it back.
     *state.last_clipboard_hash.write().await = Some(hash);
     *state.last_clipboard.write().await = Some(payload.clone());
+    *state.clipboard_suppress_until.write().await =
+        Some(std::time::Instant::now() + Duration::from_millis(2500));
 
-    let res = write_system_clipboard(&payload);
+    let write_payload = payload.clone();
+    let res = tokio::task::spawn_blocking(move || write_system_clipboard(&write_payload))
+        .await
+        .map_err(|e| format!("Clipboard task failed: {e}"))
+        .and_then(|r| r);
     if let Err(ref e) = res {
         debug!("System clipboard write skipped/failed: {e}");
     }
@@ -138,6 +146,11 @@ pub fn spawn_clipboard_watcher(state: AppState) {
             if !auto_sync || state.connected_device.read().await.is_none() {
                 continue;
             }
+            if let Some(until) = *state.clipboard_suppress_until.read().await {
+                if std::time::Instant::now() < until {
+                    continue;
+                }
+            }
             let pc_name = state.settings.read().await.pc_name.clone();
             let snapshot = tokio::task::spawn_blocking(move || read_system_clipboard(&pc_name)).await;
             let Ok(Ok(payload)) = snapshot else {
@@ -171,4 +184,28 @@ pub fn spawn_clipboard_watcher(state: AppState) {
                 .await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_hash_normalizes_crlf_to_prevent_echo_loop() {
+        let lf = ClipboardPayload {
+            kind: "text".to_string(),
+            text: Some("line1\nline2\nline3".to_string()),
+            image_base64: None,
+            mime_type: Some("text/plain".to_string()),
+            source_device: Some("Pixel".to_string()),
+            timestamp: Some(1),
+        };
+        let crlf = ClipboardPayload {
+            text: Some("line1\r\nline2\r\nline3".to_string()),
+            source_device: Some("Windows PC".to_string()),
+            timestamp: Some(2),
+            ..lf.clone()
+        };
+        assert_eq!(hash_clipboard(&lf), hash_clipboard(&crlf));
+    }
 }

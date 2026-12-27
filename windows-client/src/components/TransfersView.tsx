@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { memo } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -11,18 +11,26 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { TransferRecord } from "../types/continuum";
+import type { ConnectedDeviceStatus, TransferRecord } from "../types/continuum";
 import { continuumApi, formatBytes, formatEta } from "../lib/tauriBridge";
+import { getPlatformLabels } from "../lib/platformLabels";
 
 interface TransfersViewProps {
   transfers: TransferRecord[];
+  connectedDevice: ConnectedDeviceStatus | null;
   isDragOver: boolean;
   onSendFiles: () => Promise<void>;
   onSendFolder: () => Promise<void>;
   onCancelTransfer: (id: string) => Promise<void>;
 }
 
-function ProgressRing({ progress, status }: { progress: number; status: TransferRecord["status"] }) {
+const ProgressRing = memo(function ProgressRing({
+  progress,
+  status,
+}: {
+  progress: number;
+  status: TransferRecord["status"];
+}) {
   const clamped = Math.max(0, Math.min(1, progress));
   const r = 18;
   const circ = 2 * Math.PI * r;
@@ -56,7 +64,6 @@ function ProgressRing({ progress, status }: { progress: number; status: Transfer
           strokeLinecap="round"
           strokeDasharray={circ}
           strokeDashoffset={dashOffset}
-          className="transition-all duration-150"
         />
       </svg>
       {status === "completed" ? (
@@ -70,15 +77,124 @@ function ProgressRing({ progress, status }: { progress: number; status: Transfer
       )}
     </div>
   );
-}
+});
+
+const ActiveTransferRow = memo(function ActiveTransferRow({
+  transfer: t,
+  uploadArrow,
+  downloadArrow,
+  onCancelTransfer,
+}: {
+  transfer: TransferRecord;
+  uploadArrow: string;
+  downloadArrow: string;
+  onCancelTransfer: (id: string) => Promise<void>;
+}) {
+  const progress = Math.max(0, Math.min(1, t.sizeBytes > 0 ? t.bytesTransferred / t.sizeBytes : 0));
+  const statusHint =
+    t.speedBytesPerSec > 0
+      ? `${formatBytes(t.speedBytesPerSec)}/s`
+      : t.status === "queued"
+      ? "Waiting"
+      : "Starting…";
+
+  return (
+    <li className="px-5 py-3.5 flex items-center gap-4">
+      <ProgressRing progress={progress} status={t.status} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          {t.isFolderArchive && <FileArchive className="w-3.5 h-3.5 text-[#007AFF] shrink-0" />}
+          <span className="text-[13px] font-medium truncate">{t.fileName}</span>
+        </div>
+        <div className="mt-1.5 h-1.5 w-full rounded-full bg-[var(--continuum-surface-muted)] overflow-hidden">
+          <div
+            className="h-full w-full rounded-full bg-[#007AFF] dark:bg-[#0A84FF]"
+            style={{
+              transform: `scaleX(${progress})`,
+              transformOrigin: "left center",
+              willChange: "transform",
+            }}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 mt-1 text-[11px] text-[var(--continuum-text-secondary)] tabular-nums">
+          <span className="inline-flex items-center gap-0.5">
+            {t.direction === "upload" ? (
+              <ArrowDownLeft className="w-3 h-3 text-[#34C759]" />
+            ) : (
+              <ArrowUpRight className="w-3 h-3 text-[#007AFF]" />
+            )}
+            {t.direction === "upload" ? uploadArrow : downloadArrow}
+          </span>
+          <span>
+            {formatBytes(t.bytesTransferred)} / {formatBytes(t.sizeBytes)}
+          </span>
+          <span>{statusHint}</span>
+          {t.status === "inProgress" && t.speedBytesPerSec > 0 && (
+            <span>ETA {formatEta(t.etaSeconds)}</span>
+          )}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => void onCancelTransfer(t.transferId)}
+        className="p-1.5 rounded-full hover:bg-[var(--continuum-surface-muted)] text-[var(--continuum-text-secondary)] cursor-pointer"
+        title="Cancel transfer"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </li>
+  );
+});
+
+const HistoryTransferRow = memo(function HistoryTransferRow({
+  transfer: t,
+  uploadArrow,
+  downloadArrow,
+}: {
+  transfer: TransferRecord;
+  uploadArrow: string;
+  downloadArrow: string;
+}) {
+  return (
+    <li className="px-5 py-3.5 flex items-center gap-4">
+      <ProgressRing
+        progress={t.status === "completed" ? 1 : t.bytesTransferred / Math.max(t.sizeBytes, 1)}
+        status={t.status}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-medium truncate">{t.fileName}</div>
+        <div className="flex flex-wrap items-center gap-2.5 mt-0.5 text-[11px] text-[var(--continuum-text-secondary)] tabular-nums">
+          <span>{t.direction === "upload" ? uploadArrow : downloadArrow}</span>
+          <span>{formatBytes(t.sizeBytes)}</span>
+          <span className="capitalize">{t.status}</span>
+          {t.error && (
+            <span className="text-[#FF3B30] dark:text-[#FF453A]">{t.error}</span>
+          )}
+        </div>
+      </div>
+      {t.localPath && t.status === "completed" && (
+        <button
+          type="button"
+          onClick={() => void continuumApi.revealInFolder(t.localPath!)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium hairline-border bg-[var(--continuum-surface-muted)] hover:opacity-85 cursor-pointer"
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          Show
+        </button>
+      )}
+    </li>
+  );
+});
 
 export function TransfersView({
   transfers,
+  connectedDevice,
   isDragOver,
   onSendFiles,
   onSendFolder,
   onCancelTransfer,
 }: TransfersViewProps) {
+  const labels = getPlatformLabels(connectedDevice);
   const active = transfers.filter((t) => t.status === "queued" || t.status === "inProgress");
   const history = transfers.filter((t) => t.status !== "queued" && t.status !== "inProgress");
 
@@ -88,7 +204,7 @@ export function TransfersView({
         <div>
           <h2 className="font-display text-[30px] font-bold tracking-tight">Transfers</h2>
           <p className="text-[14px] text-[var(--continuum-text-secondary)] mt-0.5">
-            Bi-directional AirDrop-style drops with auto-zipped folders &amp; chunked streaming
+            Bi-directional AirDrop-style drops with auto-zipped folders &amp; 4 MiB chunked streaming
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -111,14 +227,12 @@ export function TransfersView({
         </div>
       </header>
 
-      {/* AirDrop Drop Canvas */}
-      <motion.section
-        animate={{ scale: isDragOver ? 1.015 : 1 }}
-        transition={{ type: "spring", stiffness: 400, damping: 28 }}
-        className={`rounded-3xl p-10 text-center border-2 border-dashed transition-colors ${
+      {/* AirDrop Drop Canvas (CSS transform only — no layout thrash) */}
+      <section
+        className={`rounded-3xl p-10 text-center border-2 border-dashed transition-[transform,colors] duration-150 ${
           isDragOver
-            ? "border-[#007AFF] bg-[#007AFF]/8 dark:bg-[#0A84FF]/14"
-            : "border-[var(--continuum-border-strong)] bg-[var(--continuum-card)]/70 backdrop-blur-xl"
+            ? "scale-[1.01] border-[#007AFF] bg-[#007AFF]/8 dark:bg-[#0A84FF]/14"
+            : "scale-100 border-[var(--continuum-border-strong)] bg-[var(--continuum-card)]/70 backdrop-blur-xl"
         }`}
       >
         <div
@@ -131,12 +245,12 @@ export function TransfersView({
           <UploadCloud className="w-8 h-8" strokeWidth={1.65} />
         </div>
         <h3 className="font-display text-[18px] font-semibold mt-4">
-          {isDragOver ? "Release to send to iPhone" : "Drop files or folders here"}
+          {isDragOver ? labels.dropReleaseLabel : "Drop files or folders here"}
         </h3>
         <p className="text-[13px] text-[var(--continuum-text-secondary)] mt-1 max-w-md mx-auto">
-          Folders are automatically archived to <code className="px-1 py-0.5 rounded bg-[var(--continuum-surface-muted)]">.zip</code> for single-tap saving on iPhone. Use the iOS Share Sheet Extension to push files from any iPhone app straight to this PC.
+          {labels.dropDescription}
         </p>
-      </motion.section>
+      </section>
 
       {/* Active Transfers */}
       {active.length > 0 && (
@@ -148,47 +262,15 @@ export function TransfersView({
             </span>
           </div>
           <ul className="divide-y divide-[var(--continuum-border)]">
-            {active.map((t) => {
-              const progress = t.sizeBytes > 0 ? t.bytesTransferred / t.sizeBytes : 0;
-              return (
-                <li key={t.transferId} className="px-5 py-3.5 flex items-center gap-4">
-                  <ProgressRing progress={progress} status={t.status} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      {t.isFolderArchive && (
-                        <FileArchive className="w-3.5 h-3.5 text-[#007AFF] shrink-0" />
-                      )}
-                      <span className="text-[13px] font-medium truncate">{t.fileName}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2.5 mt-0.5 text-[11px] text-[var(--continuum-text-secondary)] tabular-nums">
-                      <span className="inline-flex items-center gap-0.5">
-                        {t.direction === "upload" ? (
-                          <ArrowDownLeft className="w-3 h-3 text-[#34C759]" />
-                        ) : (
-                          <ArrowUpRight className="w-3 h-3 text-[#007AFF]" />
-                        )}
-                        {t.direction === "upload" ? "iPhone → PC" : "PC → iPhone"}
-                      </span>
-                      <span>
-                        {formatBytes(t.bytesTransferred)} / {formatBytes(t.sizeBytes)}
-                      </span>
-                      <span>
-                        {t.speedBytesPerSec > 0 ? `${formatBytes(t.speedBytesPerSec)}/s` : "Waiting"}
-                      </span>
-                      {t.status === "inProgress" && <span>ETA {formatEta(t.etaSeconds)}</span>}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void onCancelTransfer(t.transferId)}
-                    className="p-1.5 rounded-full hover:bg-[var(--continuum-surface-muted)] text-[var(--continuum-text-secondary)] cursor-pointer"
-                    title="Cancel transfer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </li>
-              );
-            })}
+            {active.map((t) => (
+              <ActiveTransferRow
+                key={t.transferId}
+                transfer={t}
+                uploadArrow={labels.uploadArrow}
+                downloadArrow={labels.downloadArrow}
+                onCancelTransfer={onCancelTransfer}
+              />
+            ))}
           </ul>
         </section>
       )}
@@ -203,38 +285,17 @@ export function TransfersView({
         </div>
         {history.length === 0 ? (
           <div className="px-5 py-10 text-center text-[13px] text-[var(--continuum-text-secondary)]">
-            Completed and cancelled transfers will appear here.
+            Completed, failed, and cancelled transfers will appear here.
           </div>
         ) : (
           <ul className="divide-y divide-[var(--continuum-border)]">
             {history.map((t) => (
-              <li key={t.transferId} className="px-5 py-3.5 flex items-center gap-4">
-                <ProgressRing
-                  progress={t.status === "completed" ? 1 : t.bytesTransferred / Math.max(t.sizeBytes, 1)}
-                  status={t.status}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium truncate">{t.fileName}</div>
-                  <div className="flex flex-wrap items-center gap-2.5 mt-0.5 text-[11px] text-[var(--continuum-text-secondary)] tabular-nums">
-                    <span>{t.direction === "upload" ? "iPhone → PC" : "PC → iPhone"}</span>
-                    <span>{formatBytes(t.sizeBytes)}</span>
-                    <span className="capitalize">{t.status}</span>
-                    {t.error && (
-                      <span className="text-[#FF3B30] dark:text-[#FF453A]">{t.error}</span>
-                    )}
-                  </div>
-                </div>
-                {t.localPath && t.status === "completed" && (
-                  <button
-                    type="button"
-                    onClick={() => void continuumApi.revealInFolder(t.localPath!)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium hairline-border bg-[var(--continuum-surface-muted)] hover:opacity-85 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    Show
-                  </button>
-                )}
-              </li>
+              <HistoryTransferRow
+                key={t.transferId}
+                transfer={t}
+                uploadArrow={labels.uploadArrow}
+                downloadArrow={labels.downloadArrow}
+              />
             ))}
           </ul>
         )}

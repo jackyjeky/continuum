@@ -61,6 +61,19 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 *s.app_handle.write().await = Some(handle);
                 spawn_clipboard_watcher(s.clone());
+                let reaper_state = s.clone();
+                tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+                    loop {
+                        ticker.tick().await;
+                        let _ = reaper_state
+                            .reap_stale_transfers(
+                                std::time::Duration::from_secs(45),
+                                std::time::Duration::from_secs(90),
+                            )
+                            .await;
+                    }
+                });
                 start_lan_services(s, mdns_holder).await;
             });
 

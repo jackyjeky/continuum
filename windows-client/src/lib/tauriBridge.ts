@@ -152,14 +152,14 @@ export const continuumApi = {
 
   async getIosAlbums(): Promise<AlbumsResponse> {
     if (!isTauriRuntime()) {
-      throw new Error("iPhone Photo Library server is inactive. Pair your iPhone via the desktop app.");
+      throw new Error("Photo Library server is inactive. Pair your phone via the desktop app.");
     }
     return invoke<AlbumsResponse>("get_ios_albums");
   },
 
   async getIosAssets(albumId: string, offset = 0, limit = 60): Promise<AssetsPageResponse> {
     if (!isTauriRuntime()) {
-      throw new Error("iPhone Photo Library server is inactive.");
+      throw new Error("Photo Library server is inactive.");
     }
     return invoke<AssetsPageResponse>("get_ios_assets", { albumId, offset, limit });
   },

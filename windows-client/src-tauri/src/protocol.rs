@@ -186,6 +186,13 @@ pub struct UploadCompleteResponse {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadAbortRequest {
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferRecord {
@@ -347,6 +354,8 @@ pub struct AndroidCapabilities {
     pub remote_touch: bool,
     #[serde(default)]
     pub foreground_service: bool,
+    #[serde(default)]
+    pub edition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -516,6 +525,8 @@ pub enum WsMessage {
         total_bytes: u64,
         speed_bytes_per_sec: f64,
         status: String,
+        #[serde(default)]
+        error: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     RemoteMouseMove {
@@ -771,7 +782,11 @@ pub fn sanitize_filename(raw: &str) -> String {
             .filter(|e| e.len() <= 16)
             .unwrap_or("");
         let keep = 200 - ext.len();
-        let mut prefix = clean[..keep.min(clean.len())].to_string();
+        let mut end = keep.min(clean.len());
+        while end > 0 && !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut prefix = clean[..end].to_string();
         prefix.push_str(ext);
         clean = prefix;
     }
@@ -790,6 +805,23 @@ mod tests {
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_filename(".."), "transfer.bin");
         assert_eq!(sanitize_filename("my:bad*photo?.heic"), "my_bad_photo_.heic");
+    }
+
+    #[test]
+    fn sanitize_handles_unicode_spaces_and_long_multibyte_names() {
+        assert_eq!(sanitize_filename("Foto Liburan Bali.jpg"), "Foto Liburan Bali.jpg");
+        assert_eq!(sanitize_filename("folder/日本語ファイル 🚀.png"), "日本語ファイル 🚀.png");
+        // >200 bytes of multi-byte UTF-8 characters must not panic and must preserve extension.
+        let long_cjk = format!("{}.heic", "写真".repeat(60));
+        let sanitized = sanitize_filename(&long_cjk);
+        assert!(sanitized.len() <= 200);
+        assert!(sanitized.ends_with(".heic"));
+        assert!(std::str::from_utf8(sanitized.as_bytes()).is_ok());
+
+        let long_emoji = format!("{}.mp4", "🎉".repeat(70));
+        let sanitized_emoji = sanitize_filename(&long_emoji);
+        assert!(sanitized_emoji.len() <= 200);
+        assert!(sanitized_emoji.ends_with(".mp4"));
     }
 
     #[test]
@@ -819,6 +851,7 @@ mod tests {
                 screen_mirror: true,
                 remote_touch: true,
                 foreground_service: true,
+                edition: Some("full".into()),
             }),
         };
         let json = serde_json::to_string(&msg).unwrap();

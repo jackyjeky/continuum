@@ -1,11 +1,12 @@
 use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -13,6 +14,7 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_util::io::ReaderStream;
@@ -25,11 +27,13 @@ use crate::protocol::{
     now_iso, now_unix_ms, sanitize_filename, validate_handoff_url, ChatMessage,
     ChatMessagesResponse, ClipboardPayload, ConnectedDeviceStatus, HandoffUrlRequest, MirrorState,
     PairVerifyRequest, PairVerifyResponse, RemoteActionRequest, ServerInfoResponse, TransferRecord,
-    UploadChunkResponse, UploadCompleteRequest, UploadCompleteResponse, UploadInitRequest,
-    UploadInitResponse, WsMessage, CHUNK_SIZE_BYTES, PROTOCOL_VERSION,
+    UploadAbortRequest, UploadChunkResponse, UploadCompleteRequest, UploadCompleteResponse,
+    UploadInitRequest, UploadInitResponse, WsMessage, CHUNK_SIZE_BYTES, PROTOCOL_VERSION,
 };
-use crate::state::{AppState, PendingChunkedUpload, RemoteInputCommand};
-use crate::transfers::{guess_mime_type, sha256_file, unique_destination_path};
+use crate::state::{
+    is_terminal_transfer_status, AppState, PendingChunkedUpload, RemoteInputCommand,
+};
+use crate::transfers::{guess_mime_type, unique_destination_path};
 
 #[derive(Debug, Deserialize)]
 struct WsQuery {
@@ -53,10 +57,9 @@ pub fn build_router(state: AppState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
-        .route("/api/v1/info", get(get_info))
-        .route("/api/v1/pair/verify", post(pair_verify))
-        .route("/api/v1/ws", get(ws_handler))
+    // Disable Axum's default 2 MiB body limit on all single-shot & chunked upload endpoints.
+    let upload_routes = Router::new()
+        .route("/api/v1/transfers/upload", post(upload_single_shot))
         .route("/api/v1/transfers/upload/init", post(upload_init))
         .route(
             "/api/v1/transfers/upload/{transferId}/chunk/{index}",
@@ -66,7 +69,30 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/transfers/upload/{transferId}/complete",
             post(upload_complete),
         )
-        .route("/api/v1/transfers/upload", post(upload_single_shot))
+        .route(
+            "/api/v1/transfers/upload/{transferId}/abort",
+            post(upload_abort),
+        )
+        .route("/api/v1/transfers/chunked/init", post(upload_init))
+        .route(
+            "/api/v1/transfers/chunked/{transferId}/chunk/{index}",
+            put(upload_chunk),
+        )
+        .route(
+            "/api/v1/transfers/chunked/{transferId}/complete",
+            post(upload_complete),
+        )
+        .route(
+            "/api/v1/transfers/chunked/{transferId}/abort",
+            post(upload_abort),
+        )
+        .layer(DefaultBodyLimit::disable());
+
+    Router::new()
+        .route("/api/v1/info", get(get_info))
+        .route("/api/v1/pair/verify", post(pair_verify))
+        .route("/api/v1/ws", get(ws_handler))
+        .merge(upload_routes)
         .route(
             "/api/v1/transfers/{transferId}/download",
             get(download_offered),
@@ -208,6 +234,8 @@ async fn handle_ws_socket(
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<WsMessage>();
 
+    let conn_id = state.ws_conn_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    state.active_ws_conn_id.store(conn_id, Ordering::SeqCst);
     *state.active_ws_tx.write().await = Some(tx.clone());
     let initial_status = ConnectedDeviceStatus {
         device_id: device.device_id.clone(),
@@ -294,18 +322,14 @@ async fn handle_ws_socket(
     }
 
     writer.abort();
-    // Only clear active session if this socket is still the active one
-    let is_current = state
-        .connected_device
-        .read()
-        .await
-        .as_ref()
-        .map(|c| c.device_id == device.device_id && c.peer_ip == peer_ip)
-        .unwrap_or(false);
-    if is_current {
+    // Only clear active session if this socket generation is still the active one.
+    if state.active_ws_conn_id.load(Ordering::SeqCst) == conn_id {
         *state.connected_device.write().await = None;
         *state.active_ws_tx.write().await = None;
         state.reset_mirror_session().await;
+        let _ = state
+            .fail_inflight_transfers_on_disconnect("Device disconnected")
+            .await;
         state.emit_event(
             "continuum://device-status",
             Option::<ConnectedDeviceStatus>::None,
@@ -429,8 +453,9 @@ async fn process_ws_message(
         WsMessage::OpenUrl { url } => {
             if let Ok(valid) = validate_handoff_url(&url) {
                 open_url_on_host(&valid);
+                let label = state.connected_device_label().await;
                 state
-                    .record_activity("url", "Opened link from iPhone", &valid)
+                    .record_activity("url", &format!("Opened link from {label}"), &valid)
                     .await;
             }
         }
@@ -441,22 +466,49 @@ async fn process_ws_message(
             total_bytes,
             speed_bytes_per_sec,
             status,
+            error,
         } => {
+            if status == "failed" || status == "cancelled" {
+                if let Some(pending) = state.pending_uploads.write().await.remove(&transfer_id) {
+                    let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+                }
+                if let Some(offer) = state.offered_downloads.write().await.remove(&transfer_id) {
+                    if offer.is_temp_archive {
+                        let _ = tokio::fs::remove_file(&offer.file_path).await;
+                    }
+                }
+            } else if status == "completed" {
+                if let Some(offer) = state.offered_downloads.write().await.remove(&transfer_id) {
+                    if offer.is_temp_archive {
+                        let _ = tokio::fs::remove_file(&offer.file_path).await;
+                    }
+                }
+            }
             let maybe = state.transfers.read().await.get(&transfer_id).cloned();
             if let Some(mut rec) = maybe {
                 rec.bytes_transferred = bytes_transferred;
                 if total_bytes > 0 {
                     rec.size_bytes = total_bytes;
                 }
-                rec.speed_bytes_per_sec = speed_bytes_per_sec;
-                rec.eta_seconds = if total_bytes > bytes_transferred && speed_bytes_per_sec > 0.0 {
+                let is_terminal = is_terminal_transfer_status(&status);
+                rec.speed_bytes_per_sec = if is_terminal { 0.0 } else { speed_bytes_per_sec };
+                rec.eta_seconds = if is_terminal {
+                    if status == "completed" {
+                        Some(0.0)
+                    } else {
+                        None
+                    }
+                } else if total_bytes > bytes_transferred && speed_bytes_per_sec > 0.0 {
                     Some((total_bytes - bytes_transferred) as f64 / speed_bytes_per_sec)
                 } else {
-                    Some(0.0)
+                    None
                 };
                 rec.status = status;
+                if error.is_some() {
+                    rec.error = error;
+                }
                 rec.updated_at = now_iso();
-                state.upsert_transfer(rec).await;
+                state.upsert_transfer_throttled(rec).await;
             }
         }
         WsMessage::RemoteMouseMove { dx, dy } => {
@@ -701,6 +753,68 @@ async fn process_ws_message(
     }
 }
 
+struct PartFileCleanupGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for PartFileCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct SingleShotCleanupGuard {
+    dest_path: PathBuf,
+    transfer_id: String,
+    state: AppState,
+    armed: bool,
+}
+
+impl Drop for SingleShotCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.dest_path);
+            let st = self.state.clone();
+            let id = self.transfer_id.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    st.fail_transfer(&id, "Upload connection interrupted").await;
+                });
+            }
+        }
+    }
+}
+
+struct DownloadStreamState<R> {
+    stream: ReaderStream<R>,
+    state: AppState,
+    transfer_id: String,
+    total_bytes: u64,
+    bytes_sent: u64,
+    started: Instant,
+    track_completion: bool,
+    is_temp_archive: bool,
+    archive_path: PathBuf,
+    finished: bool,
+}
+
+impl<R> Drop for DownloadStreamState<R> {
+    fn drop(&mut self) {
+        if self.track_completion && !self.finished {
+            let st = self.state.clone();
+            let id = self.transfer_id.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    st.fail_transfer(&id, "Download connection interrupted").await;
+                });
+            }
+        }
+    }
+}
+
 async fn upload_init(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -723,6 +837,7 @@ async fn upload_init(
             .into_response();
     }
 
+    let now_inst = Instant::now();
     let pending = PendingChunkedUpload {
         transfer_id: req.transfer_id.clone(),
         file_name: clean_name.clone(),
@@ -733,7 +848,8 @@ async fn upload_init(
         temp_dir,
         received_chunks: Default::default(),
         bytes_received: 0,
-        started_at: Instant::now(),
+        started_at: now_inst,
+        last_activity: now_inst,
     };
     state
         .pending_uploads
@@ -743,7 +859,7 @@ async fn upload_init(
 
     let now = now_iso();
     state
-        .upsert_transfer(TransferRecord {
+        .upsert_transfer_throttled(TransferRecord {
             transfer_id: req.transfer_id.clone(),
             file_name: clean_name,
             mime_type: req.mime_type,
@@ -776,13 +892,13 @@ async fn upload_chunk(
     State(state): State<AppState>,
     headers: HeaderMap,
     AxumPath((transfer_id, index)): AxumPath<(String, u32)>,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Response {
     if let Err(resp) = require_device(&state, &headers, None).await {
         return resp;
     }
 
-    let (chunk_path, bytes_received, total_bytes, elapsed_secs) = {
+    let (chunk_path, temp_part_path, prior_other_bytes, total_bytes, started_at) = {
         let mut uploads = state.pending_uploads.write().await;
         let Some(entry) = uploads.get_mut(&transfer_id) else {
             return (
@@ -791,47 +907,165 @@ async fn upload_chunk(
             )
                 .into_response();
         };
-        if index >= entry.total_chunks {
+        if entry.total_chunks == 0 || index >= entry.total_chunks {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": "Chunk index out of bounds" })),
             )
                 .into_response();
         }
-        let path = entry.temp_dir.join(format!("chunk_{index:06}.part"));
-        let already = entry.received_chunks.contains(&index);
-        if !already {
-            entry.received_chunks.insert(index);
-            entry.bytes_received += body.len() as u64;
+        entry.last_activity = Instant::now();
+        let final_path = entry.temp_dir.join(format!("chunk_{index:06}.part"));
+        let tmp_path = entry
+            .temp_dir
+            .join(format!("chunk_{index:06}.{}.part.tmp", Uuid::new_v4()));
+        let other: u64 = entry
+            .received_chunks
+            .iter()
+            .filter(|(k, _)| **k != index)
+            .map(|(_, v)| *v)
+            .sum();
+        (final_path, tmp_path, other, entry.size_bytes, entry.started_at)
+    };
+
+    let mut file = match tokio::fs::File::create(&temp_part_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            state
+                .fail_transfer(&transfer_id, &format!("Chunk {index} create failed: {e}"))
+                .await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Chunk create failed: {e}") })),
+            )
+                .into_response();
         }
+    };
+
+    let mut guard = PartFileCleanupGuard {
+        path: temp_part_path.clone(),
+        armed: true,
+    };
+
+    let mut chunk_written: u64 = 0;
+    let mut stream = body.into_data_stream();
+
+    while let Some(part_res) = stream.next().await {
+        match part_res {
+            Ok(bytes) => {
+                if let Err(e) = file.write_all(&bytes).await {
+                    drop(file);
+                    drop(guard);
+                    state
+                        .fail_transfer(&transfer_id, &format!("Chunk {index} write failed: {e}"))
+                        .await;
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": format!("Chunk write failed: {e}") })),
+                    )
+                        .into_response();
+                }
+                chunk_written += bytes.len() as u64;
+                let live_total = prior_other_bytes + chunk_written;
+                if let Some(entry) = state.pending_uploads.write().await.get_mut(&transfer_id) {
+                    entry.last_activity = Instant::now();
+                }
+                let elapsed = started_at.elapsed().as_secs_f64().max(0.001);
+                let speed = live_total as f64 / elapsed;
+                let existing = state.transfers.read().await.get(&transfer_id).cloned();
+                if let Some(mut rec) = existing {
+                    if !is_terminal_transfer_status(&rec.status) {
+                        rec.bytes_transferred = live_total;
+                        rec.size_bytes = total_bytes.max(live_total);
+                        rec.speed_bytes_per_sec = speed;
+                        rec.eta_seconds = if total_bytes > live_total && speed > 0.0 {
+                            Some((total_bytes - live_total) as f64 / speed)
+                        } else {
+                            None
+                        };
+                        rec.updated_at = now_iso();
+                        state.upsert_transfer_throttled(rec).await;
+                    }
+                }
+            }
+            Err(e) => {
+                drop(file);
+                drop(guard);
+                state
+                    .fail_transfer(&transfer_id, &format!("Chunk {index} interrupted: {e}"))
+                    .await;
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("Chunk stream failed: {e}") })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    if let Err(e) = file.flush().await {
+        drop(file);
+        drop(guard);
+        state
+            .fail_transfer(&transfer_id, &format!("Chunk {index} flush failed: {e}"))
+            .await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Chunk flush failed: {e}") })),
+        )
+            .into_response();
+    }
+    drop(file);
+
+    if let Err(e) = tokio::fs::rename(&temp_part_path, &chunk_path).await {
+        drop(guard);
+        state
+            .fail_transfer(&transfer_id, &format!("Chunk {index} commit failed: {e}"))
+            .await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Chunk commit failed: {e}") })),
+        )
+            .into_response();
+    }
+    guard.armed = false;
+
+    let (bytes_received, final_total_bytes, elapsed_secs) = {
+        let mut uploads = state.pending_uploads.write().await;
+        let Some(entry) = uploads.get_mut(&transfer_id) else {
+            // Upload was cancelled/aborted while chunk was finishing.
+            let _ = tokio::fs::remove_file(&chunk_path).await;
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Transfer cancelled or unknown" })),
+            )
+                .into_response();
+        };
+        entry.received_chunks.insert(index, chunk_written);
+        entry.bytes_received = entry.received_chunks.values().sum();
+        entry.last_activity = Instant::now();
         (
-            path,
             entry.bytes_received,
             entry.size_bytes,
             entry.started_at.elapsed().as_secs_f64().max(0.001),
         )
     };
 
-    if let Err(e) = tokio::fs::write(&chunk_path, &body).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("Chunk write failed: {e}") })),
-        )
-            .into_response();
-    }
-
     let speed = bytes_received as f64 / elapsed_secs;
     let existing = state.transfers.read().await.get(&transfer_id).cloned();
     if let Some(mut rec) = existing {
-        rec.bytes_transferred = bytes_received;
-        rec.speed_bytes_per_sec = speed;
-        rec.eta_seconds = if total_bytes > bytes_received && speed > 0.0 {
-            Some((total_bytes - bytes_received) as f64 / speed)
-        } else {
-            Some(0.0)
-        };
-        rec.updated_at = now_iso();
-        state.upsert_transfer(rec).await;
+        if !is_terminal_transfer_status(&rec.status) {
+            rec.bytes_transferred = bytes_received;
+            rec.size_bytes = final_total_bytes.max(bytes_received);
+            rec.speed_bytes_per_sec = speed;
+            rec.eta_seconds = if final_total_bytes > bytes_received && speed > 0.0 {
+                Some((final_total_bytes - bytes_received) as f64 / speed)
+            } else {
+                None
+            };
+            rec.updated_at = now_iso();
+            state.upsert_transfer_throttled(rec).await;
+        }
     }
 
     (
@@ -855,6 +1089,31 @@ async fn upload_complete(
         return resp;
     }
 
+    // Check completeness before removing `pending` so clients can still send missing chunks.
+    {
+        let uploads = state.pending_uploads.read().await;
+        let Some(pending) = uploads.get(&transfer_id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Unknown transferId" })),
+            )
+                .into_response();
+        };
+        if pending.received_chunks.len() < pending.total_chunks as usize {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "Missing chunks: received {} of {}",
+                        pending.received_chunks.len(),
+                        pending.total_chunks
+                    )
+                })),
+            )
+                .into_response();
+        }
+    }
+
     let Some(pending) = state.pending_uploads.write().await.remove(&transfer_id) else {
         return (
             StatusCode::NOT_FOUND,
@@ -863,26 +1122,16 @@ async fn upload_complete(
             .into_response();
     };
 
-    if pending.received_chunks.len() < pending.total_chunks as usize {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": format!(
-                    "Missing chunks: received {} of {}",
-                    pending.received_chunks.len(),
-                    pending.total_chunks
-                )
-            })),
-        )
-            .into_response();
-    }
-
     let downloads_dir = PathBuf::from(&state.settings.read().await.downloads_dir);
     let (saved_name, dest_path) = unique_destination_path(&downloads_dir, &pending.file_name);
 
     let mut out_file = match tokio::fs::File::create(&dest_path).await {
         Ok(f) => f,
         Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+            state
+                .fail_transfer(&transfer_id, &format!("Create file failed: {e}"))
+                .await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": format!("Create file failed: {e}") })),
@@ -892,56 +1141,96 @@ async fn upload_complete(
     };
 
     let mut total_written: u64 = 0;
+    let mut hasher = Sha256::new();
+    let mut copy_buf = vec![0u8; 64 * 1024];
+
     for idx in 0..pending.total_chunks {
         let part_path = pending.temp_dir.join(format!("chunk_{idx:06}.part"));
-        match tokio::fs::read(&part_path).await {
-            Ok(bytes) => {
-                total_written += bytes.len() as u64;
-                if let Err(e) = out_file.write_all(&bytes).await {
-                    let _ = tokio::fs::remove_file(&dest_path).await;
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": format!("Assemble write failed: {e}") })),
-                    )
-                        .into_response();
-                }
-            }
+        let mut part_file = match tokio::fs::File::open(&part_path).await {
+            Ok(f) => f,
             Err(e) => {
+                drop(out_file);
                 let _ = tokio::fs::remove_file(&dest_path).await;
+                let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+                state
+                    .fail_transfer(&transfer_id, &format!("Missing chunk {idx}: {e}"))
+                    .await;
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({ "error": format!("Missing chunk {idx}: {e}") })),
                 )
                     .into_response();
             }
+        };
+        loop {
+            match part_file.read(&mut copy_buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = out_file.write_all(&copy_buf[..n]).await {
+                        drop(out_file);
+                        let _ = tokio::fs::remove_file(&dest_path).await;
+                        let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+                        state
+                            .fail_transfer(&transfer_id, &format!("Assemble write failed: {e}"))
+                            .await;
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": format!("Assemble write failed: {e}") })),
+                        )
+                            .into_response();
+                    }
+                    hasher.update(&copy_buf[..n]);
+                    total_written += n as u64;
+                }
+                Err(e) => {
+                    drop(out_file);
+                    let _ = tokio::fs::remove_file(&dest_path).await;
+                    let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+                    state
+                        .fail_transfer(&transfer_id, &format!("Read chunk {idx} failed: {e}"))
+                        .await;
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": format!("Read chunk {idx} failed: {e}") })),
+                    )
+                        .into_response();
+                }
+            }
         }
     }
-    let _ = out_file.flush().await;
+
+    if let Err(e) = out_file.flush().await {
+        drop(out_file);
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
+        state
+            .fail_transfer(&transfer_id, &format!("Flush failed: {e}"))
+            .await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Flush failed: {e}") })),
+        )
+            .into_response();
+    }
     drop(out_file);
     let _ = tokio::fs::remove_dir_all(&pending.temp_dir).await;
 
+    let actual_sha256 = hex::encode(hasher.finalize());
     let expected_hash = req
         .and_then(|j| j.0.sha256)
         .or(pending.expected_sha256);
     if let Some(expected) = expected_hash {
-        let verify_path = dest_path.clone();
-        if let Ok(Ok(actual)) = tokio::task::spawn_blocking(move || sha256_file(&verify_path)).await
-        {
-            if !actual.eq_ignore_ascii_case(expected.trim()) {
-                let _ = tokio::fs::remove_file(&dest_path).await;
-                let existing = state.transfers.read().await.get(&transfer_id).cloned();
-                if let Some(mut rec) = existing {
-                    rec.status = "failed".to_string();
-                    rec.error = Some("SHA-256 integrity check failed".to_string());
-                    rec.updated_at = now_iso();
-                    state.upsert_transfer(rec).await;
-                }
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(serde_json::json!({ "error": "SHA-256 mismatch" })),
-                )
-                    .into_response();
-            }
+        let trimmed = expected.trim();
+        if !trimmed.is_empty() && !actual_sha256.eq_ignore_ascii_case(trimmed) {
+            let _ = tokio::fs::remove_file(&dest_path).await;
+            state
+                .fail_transfer(&transfer_id, "SHA-256 integrity check failed")
+                .await;
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({ "error": "SHA-256 mismatch" })),
+            )
+                .into_response();
         }
     }
 
@@ -956,7 +1245,7 @@ async fn upload_complete(
         .unwrap_or_else(now_iso);
 
     state
-        .upsert_transfer(TransferRecord {
+        .upsert_transfer_throttled(TransferRecord {
             transfer_id: transfer_id.clone(),
             file_name: saved_name.clone(),
             mime_type: pending.mime_type,
@@ -974,10 +1263,12 @@ async fn upload_complete(
         })
         .await;
 
+    let peer_label = state.connected_device_label().await;
+    let activity_title = format!("Received from {peer_label}");
     state
-        .record_activity("transfer", "Received from iPhone", &saved_name)
+        .record_activity("transfer", &activity_title, &saved_name)
         .await;
-    send_desktop_notification(&state, "Received from iPhone", &saved_name).await;
+    send_desktop_notification(&state, &activity_title, &saved_name).await;
 
     (
         StatusCode::OK,
@@ -989,6 +1280,23 @@ async fn upload_complete(
         }),
     )
         .into_response()
+}
+
+async fn upload_abort(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(transfer_id): AxumPath<String>,
+    req: Option<Json<UploadAbortRequest>>,
+) -> Response {
+    if let Err(resp) = require_device(&state, &headers, None).await {
+        return resp;
+    }
+    let reason = req
+        .and_then(|j| j.0.error)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Upload aborted by sender".to_string());
+    state.fail_transfer(&transfer_id, &reason).await;
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
 async fn upload_single_shot(
@@ -1043,20 +1351,28 @@ async fn upload_single_shot(
         created_at,
         updated_at: now_iso(),
     };
-    state.upsert_transfer(record.clone()).await;
+    state.upsert_transfer_throttled(record.clone()).await;
 
     let mut file = match tokio::fs::File::create(&dest_path).await {
         Ok(f) => f,
         Err(e) => {
             record.status = "failed".to_string();
             record.error = Some(e.to_string());
-            state.upsert_transfer(record).await;
+            record.updated_at = now_iso();
+            state.upsert_transfer_throttled(record).await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": format!("Cannot create file: {e}") })),
             )
                 .into_response();
         }
+    };
+
+    let mut guard = SingleShotCleanupGuard {
+        dest_path: dest_path.clone(),
+        transfer_id: transfer_id.clone(),
+        state: state.clone(),
+        armed: true,
     };
 
     let started = Instant::now();
@@ -1067,10 +1383,15 @@ async fn upload_single_shot(
         match chunk_res {
             Ok(bytes) => {
                 if let Err(e) = file.write_all(&bytes).await {
+                    drop(file);
+                    guard.armed = false;
                     let _ = tokio::fs::remove_file(&dest_path).await;
                     record.status = "failed".to_string();
+                    record.speed_bytes_per_sec = 0.0;
+                    record.eta_seconds = None;
                     record.error = Some(e.to_string());
-                    state.upsert_transfer(record).await;
+                    record.updated_at = now_iso();
+                    state.upsert_transfer_throttled(record).await;
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(serde_json::json!({ "error": format!("Write error: {e}") })),
@@ -1078,12 +1399,29 @@ async fn upload_single_shot(
                         .into_response();
                 }
                 bytes_written += bytes.len() as u64;
+                let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                let speed = bytes_written as f64 / elapsed;
+                record.bytes_transferred = bytes_written;
+                record.size_bytes = declared_size.max(bytes_written);
+                record.speed_bytes_per_sec = speed;
+                record.eta_seconds = if declared_size > bytes_written && speed > 0.0 {
+                    Some((declared_size - bytes_written) as f64 / speed)
+                } else {
+                    None
+                };
+                record.updated_at = now_iso();
+                state.upsert_transfer_throttled(record.clone()).await;
             }
             Err(e) => {
+                drop(file);
+                guard.armed = false;
                 let _ = tokio::fs::remove_file(&dest_path).await;
                 record.status = "failed".to_string();
+                record.speed_bytes_per_sec = 0.0;
+                record.eta_seconds = None;
                 record.error = Some(e.to_string());
-                state.upsert_transfer(record).await;
+                record.updated_at = now_iso();
+                state.upsert_transfer_throttled(record).await;
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({ "error": format!("Upload stream failed: {e}") })),
@@ -1092,9 +1430,44 @@ async fn upload_single_shot(
             }
         }
     }
-    let _ = file.flush().await;
+
+    if let Err(e) = file.flush().await {
+        drop(file);
+        guard.armed = false;
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        record.status = "failed".to_string();
+        record.speed_bytes_per_sec = 0.0;
+        record.eta_seconds = None;
+        record.error = Some(e.to_string());
+        record.updated_at = now_iso();
+        state.upsert_transfer_throttled(record).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Flush error: {e}") })),
+        )
+            .into_response();
+    }
     drop(file);
 
+    if declared_size > 0 && bytes_written != declared_size {
+        guard.armed = false;
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        record.status = "failed".to_string();
+        record.speed_bytes_per_sec = 0.0;
+        record.eta_seconds = None;
+        record.error = Some(format!(
+            "Incomplete upload stream: received {bytes_written} of {declared_size} bytes"
+        ));
+        record.updated_at = now_iso();
+        state.upsert_transfer_throttled(record).await;
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Incomplete upload stream" })),
+        )
+            .into_response();
+    }
+
+    guard.armed = false;
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     let saved_path_str = dest_path.to_string_lossy().to_string();
     record.size_bytes = bytes_written;
@@ -1103,12 +1476,14 @@ async fn upload_single_shot(
     record.eta_seconds = Some(0.0);
     record.status = "completed".to_string();
     record.updated_at = now_iso();
-    state.upsert_transfer(record).await;
+    state.upsert_transfer_throttled(record).await;
 
+    let peer_label = state.connected_device_label().await;
+    let activity_title = format!("Received from {peer_label}");
     state
-        .record_activity("transfer", "Received from iPhone", &saved_name)
+        .record_activity("transfer", &activity_title, &saved_name)
         .await;
-    send_desktop_notification(&state, "Received from iPhone", &saved_name).await;
+    send_desktop_notification(&state, &activity_title, &saved_name).await;
 
     (
         StatusCode::OK,
@@ -1142,6 +1517,9 @@ async fn download_offered(
     let mut file = match tokio::fs::File::open(&offer.file_path).await {
         Ok(f) => f,
         Err(e) => {
+            state
+                .fail_transfer(&transfer_id, &format!("File missing: {e}"))
+                .await;
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": format!("File missing: {e}") })),
@@ -1171,7 +1549,40 @@ async fn download_offered(
                 .into_response();
         }
         let limited = file.take(len);
-        let stream = ReaderStream::new(limited);
+        let stream_state = DownloadStreamState {
+            stream: ReaderStream::new(limited),
+            state: state.clone(),
+            transfer_id: transfer_id.clone(),
+            total_bytes: file_size,
+            bytes_sent: 0,
+            started: Instant::now(),
+            track_completion: false,
+            is_temp_archive: offer.is_temp_archive,
+            archive_path: offer.file_path.clone(),
+            finished: false,
+        };
+        let stream = futures_util::stream::unfold(stream_state, |mut ds| async move {
+            match ds.stream.next().await {
+                Some(Ok(chunk)) => {
+                    ds.bytes_sent += chunk.len() as u64;
+                    let elapsed = ds.started.elapsed().as_secs_f64().max(0.001);
+                    let speed = ds.bytes_sent as f64 / elapsed;
+                    let existing = ds.state.transfers.read().await.get(&ds.transfer_id).cloned();
+                    if let Some(mut rec) = existing {
+                        if !is_terminal_transfer_status(&rec.status) {
+                            rec.status = "inProgress".to_string();
+                            rec.bytes_transferred = rec.bytes_transferred.max(ds.bytes_sent);
+                            rec.speed_bytes_per_sec = speed;
+                            rec.updated_at = now_iso();
+                            ds.state.upsert_transfer_throttled(rec).await;
+                        }
+                    }
+                    Some((Ok::<_, std::io::Error>(chunk), ds))
+                }
+                Some(Err(e)) => Some((Err(e), ds)),
+                None => None,
+            }
+        });
         let mut resp = Response::new(Body::from_stream(stream));
         *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
         let h = resp.headers_mut();
@@ -1193,7 +1604,88 @@ async fn download_offered(
         return resp;
     }
 
-    let stream = ReaderStream::new(file);
+    let existing = state.transfers.read().await.get(&transfer_id).cloned();
+    if let Some(mut rec) = existing {
+        rec.status = "inProgress".to_string();
+        rec.bytes_transferred = 0;
+        rec.updated_at = now_iso();
+        state.upsert_transfer_throttled(rec).await;
+    }
+
+    let stream_state = DownloadStreamState {
+        stream: ReaderStream::new(file),
+        state: state.clone(),
+        transfer_id: transfer_id.clone(),
+        total_bytes: file_size,
+        bytes_sent: 0,
+        started: Instant::now(),
+        track_completion: true,
+        is_temp_archive: offer.is_temp_archive,
+        archive_path: offer.file_path.clone(),
+        finished: false,
+    };
+
+    let stream = futures_util::stream::unfold(stream_state, |mut ds| async move {
+        match ds.stream.next().await {
+            Some(Ok(chunk)) => {
+                ds.bytes_sent += chunk.len() as u64;
+                let elapsed = ds.started.elapsed().as_secs_f64().max(0.001);
+                let speed = ds.bytes_sent as f64 / elapsed;
+                let existing = ds.state.transfers.read().await.get(&ds.transfer_id).cloned();
+                if let Some(mut rec) = existing {
+                    if !is_terminal_transfer_status(&rec.status) {
+                        rec.status = "inProgress".to_string();
+                        rec.bytes_transferred = ds.bytes_sent;
+                        rec.size_bytes = ds.total_bytes.max(ds.bytes_sent);
+                        rec.speed_bytes_per_sec = speed;
+                        rec.eta_seconds = if ds.total_bytes > ds.bytes_sent && speed > 0.0 {
+                            Some((ds.total_bytes - ds.bytes_sent) as f64 / speed)
+                        } else {
+                            None
+                        };
+                        rec.updated_at = now_iso();
+                        ds.state.upsert_transfer_throttled(rec).await;
+                    }
+                }
+                Some((Ok::<_, std::io::Error>(chunk), ds))
+            }
+            Some(Err(e)) => {
+                ds.finished = true;
+                ds.state
+                    .fail_transfer(&ds.transfer_id, &format!("Download read error: {e}"))
+                    .await;
+                Some((Err(e), ds))
+            }
+            None => {
+                ds.finished = true;
+                let elapsed = ds.started.elapsed().as_secs_f64().max(0.001);
+                if ds.bytes_sent >= ds.total_bytes {
+                    if ds.is_temp_archive {
+                        ds.state.offered_downloads.write().await.remove(&ds.transfer_id);
+                        let _ = tokio::fs::remove_file(&ds.archive_path).await;
+                    }
+                    let existing = ds.state.transfers.read().await.get(&ds.transfer_id).cloned();
+                    if let Some(mut rec) = existing {
+                        if !is_terminal_transfer_status(&rec.status) {
+                            rec.status = "completed".to_string();
+                            rec.bytes_transferred = ds.bytes_sent;
+                            rec.size_bytes = ds.total_bytes.max(ds.bytes_sent);
+                            rec.speed_bytes_per_sec = ds.bytes_sent as f64 / elapsed;
+                            rec.eta_seconds = Some(0.0);
+                            rec.updated_at = now_iso();
+                            ds.state.upsert_transfer_throttled(rec).await;
+                        }
+                    }
+                } else {
+                    ds.state
+                        .fail_transfer(&ds.transfer_id, "Download ended prematurely")
+                        .await;
+                }
+                None
+            }
+        }
+    });
+
     let mut resp = Response::new(Body::from_stream(stream));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
@@ -1438,17 +1930,18 @@ async fn proxy_ios_thumbnail(
     if !state.is_local_proxy_token_valid(&tok).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let label = state.connected_device_label().await;
     let Some((peer_ip, media_port, device_token)) = state.paired_media_target().await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "iPhone Photo Library server inactive" })),
+            Json(serde_json::json!({ "error": format!("{label} Photo Library server inactive") })),
         )
             .into_response();
     };
     let size = query.size.unwrap_or(360).clamp(64, 1280);
     let encoded_id = utf8_percent_encode(&asset_id, NON_ALPHANUMERIC).to_string();
     let url = format!("http://{peer_ip}:{media_port}/media/v1/assets/{encoded_id}/thumbnail?size={size}");
-    proxy_ios_request(&url, &device_token).await
+    proxy_ios_request(&state.http_client, &url, &device_token, &label).await
 }
 
 async fn proxy_ios_original(
@@ -1463,10 +1956,11 @@ async fn proxy_ios_original(
     if !state.is_local_proxy_token_valid(&tok).await {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let label = state.connected_device_label().await;
     let Some((peer_ip, media_port, device_token)) = state.paired_media_target().await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "iPhone Photo Library server inactive" })),
+            Json(serde_json::json!({ "error": format!("{label} Photo Library server inactive") })),
         )
             .into_response();
     };
@@ -1478,20 +1972,27 @@ async fn proxy_ios_original(
     let url = format!(
         "http://{peer_ip}:{media_port}/media/v1/assets/{encoded_id}/original?component={component}"
     );
-    proxy_ios_request(&url, &device_token).await
+    proxy_ios_request(&state.http_client, &url, &device_token, &label).await
 }
 
-async fn proxy_ios_request(url: &str, device_token: &str) -> Response {
-    let client = reqwest::Client::builder()
+async fn proxy_ios_request(
+    client: &reqwest::Client,
+    url: &str,
+    device_token: &str,
+    label: &str,
+) -> Response {
+    let upstream = match client
+        .get(url)
         .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .expect("proxy client");
-    let upstream = match client.get(url).bearer_auth(device_token).send().await {
+        .bearer_auth(device_token)
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return (
                 StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": format!("iPhone fetch error: {e}") })),
+                Json(serde_json::json!({ "error": format!("{label} fetch error: {e}") })),
             )
                 .into_response();
         }
@@ -1973,5 +2474,444 @@ mod tests {
         assert_eq!(threads[0].unread_count, 1);
         assert_eq!(threads[0].snippet, "Call me");
         assert_eq!(msgs.len(), 1);
+    }
+
+    async fn setup_paired_app() -> (tempfile::TempDir, AppState, Router, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().to_path_buf());
+        {
+            let mut s = state.settings.write().await;
+            s.downloads_dir = dir.path().join("downloads").to_string_lossy().to_string();
+            state.save_settings_disk(&s);
+        }
+        let dev = state
+            .register_paired_device(
+                "android-test-1".into(),
+                "Test Pixel".into(),
+                "Pixel 9".into(),
+                "Android 15".into(),
+                Some("android".into()),
+            )
+            .await;
+        let app = build_router(state.clone());
+        let auth = format!("Bearer {}", dev.token);
+        (dir, state, app, auth)
+    }
+
+    #[tokio::test]
+    async fn large_chunked_upload_exceeds_default_2mib_body_limit() {
+        let (_dir, state, app, auth) = setup_paired_app().await;
+        // 5 MiB total sent via /api/v1/transfers/chunked/* alias with a 4 MiB chunk (> Axum 2 MiB default).
+        let chunk0 = vec![0xABu8; 4 * 1024 * 1024];
+        let chunk1 = vec![0xCDu8; 1024 * 1024];
+        let mut hasher = Sha256::new();
+        hasher.update(&chunk0);
+        hasher.update(&chunk1);
+        let digest = hex::encode(hasher.finalize());
+        let total = (chunk0.len() + chunk1.len()) as u64;
+
+        let init = serde_json::json!({
+            "transferId": "tx-big-5m",
+            "fileName": "video sample.mp4",
+            "mimeType": "video/mp4",
+            "sizeBytes": total,
+            "totalChunks": 2,
+            "sha256": digest
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/chunked/init")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(init.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        for (i, data) in [chunk0, chunk1].into_iter().enumerate() {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(format!("/api/v1/transfers/chunked/tx-big-5m/chunk/{i}"))
+                        .header("authorization", &auth)
+                        .body(Body::from(data))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/chunked/tx-big-5m/complete")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let done: UploadCompleteResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(done.size_bytes, total);
+        assert_eq!(done.saved_file_name, "video sample.mp4");
+        assert_eq!(
+            state.transfers.read().await.get("tx-big-5m").unwrap().status,
+            "completed"
+        );
+    }
+
+    #[tokio::test]
+    async fn zero_byte_and_exact_4mib_boundary_uploads() {
+        let (_dir, _state, app, auth) = setup_paired_app().await;
+
+        // 0-byte single-shot upload
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload")
+                    .header("authorization", &auth)
+                    .header("x-transfer-id", "tx-zero-ss")
+                    .header("x-file-name", "empty.txt")
+                    .header("x-file-size", "0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let done_zero: UploadCompleteResponse =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(done_zero.size_bytes, 0);
+
+        // 0-byte chunked upload (totalChunks = 0)
+        let init_zero = serde_json::json!({
+            "transferId": "tx-zero-chunked",
+            "fileName": "empty_chunked.bin",
+            "mimeType": "application/octet-stream",
+            "sizeBytes": 0,
+            "totalChunks": 0
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/transfers/upload/init")
+                        .header("authorization", &auth)
+                        .header("content-type", "application/json")
+                        .body(Body::from(init_zero.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let resp_zero_done = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload/tx-zero-chunked/complete")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_zero_done.status(), StatusCode::OK);
+
+        // Exact 4 MiB single-shot upload (must not return HTTP 413)
+        let exact_4m = vec![0x42u8; CHUNK_SIZE_BYTES];
+        let resp_4m = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload")
+                    .header("authorization", &auth)
+                    .header("x-transfer-id", "tx-4m-exact")
+                    .header("x-file-name", "four_mib.bin")
+                    .header("x-file-size", exact_4m.len().to_string())
+                    .body(Body::from(exact_4m))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_4m.status(), StatusCode::OK);
+        let done_4m: UploadCompleteResponse =
+            serde_json::from_slice(&resp_4m.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(done_4m.size_bytes, CHUNK_SIZE_BYTES as u64);
+    }
+
+    #[tokio::test]
+    async fn out_of_order_and_missing_chunks_handling() {
+        let (_dir, state, app, auth) = setup_paired_app().await;
+        let p0 = b"FIRST-".to_vec();
+        let p1 = b"SECOND".to_vec();
+        let init = serde_json::json!({
+            "transferId": "tx-ooo",
+            "fileName": "ordered.txt",
+            "mimeType": "text/plain",
+            "sizeBytes": p0.len() + p1.len(),
+            "totalChunks": 2
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/transfers/upload/init")
+                        .header("authorization", &auth)
+                        .header("content-type", "application/json")
+                        .body(Body::from(init.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Send chunk 1 first (out of order)
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/transfers/upload/tx-ooo/chunk/1")
+                    .header("authorization", &auth)
+                    .body(Body::from(p1.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        // Retry chunk 1 -> must NOT double-count bytes_received
+        let r1_dup = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/transfers/upload/tx-ooo/chunk/1")
+                    .header("authorization", &auth)
+                    .body(Body::from(p1.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let dup_body: UploadChunkResponse =
+            serde_json::from_slice(&r1_dup.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(dup_body.bytes_received, p1.len() as u64);
+
+        // Complete early -> 400 AND pending upload preserved so chunk 0 can still arrive
+        let early = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload/tx-ooo/complete")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(early.status(), StatusCode::BAD_REQUEST);
+        assert!(state.pending_uploads.read().await.contains_key("tx-ooo"));
+
+        // Send chunk 0 and complete cleanly
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/v1/transfers/upload/tx-ooo/chunk/0")
+                        .header("authorization", &auth)
+                        .body(Body::from(p0))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let done_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload/tx-ooo/complete")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done_resp.status(), StatusCode::OK);
+        let done: UploadCompleteResponse =
+            serde_json::from_slice(&done_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(std::fs::read(&done.saved_path).unwrap(), b"FIRST-SECOND");
+    }
+
+    #[tokio::test]
+    async fn upload_abort_reaper_and_ws_disconnect_cleanup() {
+        let (_dir, state, app, auth) = setup_paired_app().await;
+
+        // 1. Explicit abort transitions to failed and deletes temp dir
+        let init_a = serde_json::json!({
+            "transferId": "tx-abort",
+            "fileName": "aborted.bin",
+            "mimeType": "application/octet-stream",
+            "sizeBytes": 100,
+            "totalChunks": 2
+        });
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/transfers/upload/init")
+                        .header("authorization", &auth)
+                        .header("content-type", "application/json")
+                        .body(Body::from(init_a.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let temp_a = state.pending_uploads.read().await.get("tx-abort").unwrap().temp_dir.clone();
+        assert!(temp_a.exists());
+
+        let abort_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload/tx-abort/abort")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"error":"Sender dropped Wi-Fi"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(abort_resp.status(), StatusCode::OK);
+        assert!(!temp_a.exists());
+        let rec_a = state.transfers.read().await.get("tx-abort").unwrap().clone();
+        assert_eq!(rec_a.status, "failed");
+        assert_eq!(rec_a.error.as_deref(), Some("Sender dropped Wi-Fi"));
+
+        // 2. Idle reaper transitions abandoned uploads to failed
+        let init_b = serde_json::json!({
+            "transferId": "tx-stale",
+            "fileName": "stale.bin",
+            "mimeType": "application/octet-stream",
+            "sizeBytes": 100,
+            "totalChunks": 1
+        });
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload/init")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(init_b.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let reaped = state
+            .reap_stale_transfers(
+                std::time::Duration::from_secs(0),
+                std::time::Duration::from_secs(0),
+            )
+            .await;
+        assert!(reaped >= 1);
+        assert_eq!(
+            state.transfers.read().await.get("tx-stale").unwrap().status,
+            "failed"
+        );
+
+        // 3. Disconnect fails queued outgoing download and in-flight upload
+        let init_c = serde_json::json!({
+            "transferId": "tx-disc",
+            "fileName": "disc.bin",
+            "mimeType": "application/octet-stream",
+            "sizeBytes": 50,
+            "totalChunks": 1
+        });
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/transfers/upload/init")
+                    .header("authorization", &auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(init_c.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let failed = state
+            .fail_inflight_transfers_on_disconnect("Device disconnected")
+            .await;
+        assert!(failed >= 1);
+        assert_eq!(
+            state.transfers.read().await.get("tx-disc").unwrap().status,
+            "failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_offered_marks_transfer_completed() {
+        let (dir, state, app, auth) = setup_paired_app().await;
+        let src = dir.path().join("hello.txt");
+        std::fs::write(&src, b"Continuum download test").unwrap();
+        let offers = crate::transfers::offer_paths_to_iphone(&state, vec![src])
+            .await
+            .unwrap();
+        let dl_id = offers[0].transfer_id.clone();
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/transfers/{dl_id}/download"))
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let payload = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&payload[..], b"Continuum download test");
+        assert_eq!(
+            state.transfers.read().await.get(&dl_id).unwrap().status,
+            "completed"
+        );
     }
 }
