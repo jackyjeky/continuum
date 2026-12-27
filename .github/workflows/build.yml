@@ -78,7 +78,8 @@ jobs:
 
   ios-build:
     name: iOS Companion (Unsigned .ipa)
-    runs-on: macos-15
+    # macOS arm64 hosted runners can hit capacity queues; the Intel pool is separate.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -163,7 +164,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Publish even if the (capacity-limited) macOS job fails; iOS .ipa is attached when present.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.windows-build.result == 'success' && needs.android-build.result == 'success' }}
     needs: [windows-build, ios-build, android-build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -177,6 +179,7 @@ jobs:
           path: release-assets
 
       - name: Download iOS artifacts
+        if: needs.ios-build.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: continuum-ios-unsigned-ipa
