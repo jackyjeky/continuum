@@ -141,7 +141,29 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Private release key from GitHub Secrets (same pattern as AirBridge). Forks/PRs without
+      # secrets fall back to the debug key so the build stays green.
+      - name: Prepare release signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/continuum-release.jks"
+            chmod 600 "$RUNNER_TEMP/continuum-release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/continuum-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signing secrets missing; falling back to the debug key."
+          fi
+
       - name: Run Android tests, lint, and build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         working-directory: android-app
         run: |
           chmod +x gradlew
@@ -155,6 +177,11 @@ jobs:
           cp app/build/outputs/apk/standard/release/app-standard-release.apk release-output/Continuum-Android.apk
           cp app/build/outputs/apk/full/release/app-full-release.apk release-output/Continuum-Android-FullSMS.apk
           ls -lh release-output
+
+      - name: Remove the keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/continuum-release.jks"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4

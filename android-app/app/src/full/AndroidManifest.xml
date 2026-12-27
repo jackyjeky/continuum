@@ -11,12 +11,24 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application>
         <service
             android:name="com.continuum.android.service.ContinuumForegroundService"
             android:foregroundServiceType="dataSync|mediaProjection"
             tools:replace="android:foregroundServiceType" />
+
+        <!-- Restart the persistent service after reboot -->
+        <receiver
+            android:name="com.continuum.android.service.BootCompletedReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Live Notification Sync & Inline RemoteInput Reply -->
         <service

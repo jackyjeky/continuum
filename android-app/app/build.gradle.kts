@@ -5,6 +5,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val releaseKeystore: String? = System.getenv("KEYSTORE_FILE")
+val releaseStorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? = System.getenv("KEY_ALIAS")
+val releaseKeyPassword: String? = System.getenv("KEY_PASSWORD")
+val hasReleaseSigning = !releaseKeystore.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    file(releaseKeystore).exists()
+
 android {
     namespace = "com.continuum.android"
     compileSdk = 35
@@ -13,26 +23,23 @@ android {
     defaultConfig {
         applicationId = "com.continuum.android"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // Deterministic signing: CI may override with repository secrets
-    // (CONTINUUM_KEYSTORE_FILE / _PASSWORD / _KEY_ALIAS / _KEY_PASSWORD); otherwise the committed
-    // open-source keystore is used so every release/build shares one stable signature.
+    // Release signing comes from the environment only (GitHub Secrets in CI), exactly like
+    // AirBridge: the private keystore is never stored in the repository. Without it (local
+    // builds / forks) release falls back to the debug key so the APK is still installable.
     signingConfigs {
-        create("continuum") {
-            val envFile = System.getenv("CONTINUUM_KEYSTORE_FILE")
-            storeFile = if (!envFile.isNullOrBlank()) file(envFile)
-            else rootProject.file("keystore/continuum-opensource.jks")
-            storePassword = System.getenv("CONTINUUM_KEYSTORE_PASSWORD") ?: "continuum-opensource"
-            keyAlias = System.getenv("CONTINUUM_KEY_ALIAS") ?: "continuum"
-            keyPassword = System.getenv("CONTINUUM_KEY_PASSWORD") ?: "continuum-opensource"
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystore!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -52,12 +59,9 @@ android {
     }
 
     buildTypes {
-        debug {
-            signingConfig = signingConfigs.getByName("continuum")
-        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("continuum")
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

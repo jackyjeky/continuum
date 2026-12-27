@@ -227,8 +227,8 @@ cd android-app
 ./gradlew testStandardDebugUnitTest assembleStandardRelease assembleFullRelease
 # Standard APK: app/build/outputs/apk/standard/release/app-standard-release.apk
 # FullSMS APK:  app/build/outputs/apk/full/release/app-full-release.apk
-# (tasks: assembleStandardRelease assembleFullRelease). Signed with the open-source keystore
-# in android-app/keystore/ so signatures stay stable; override via CONTINUUM_KEYSTORE_* env vars.
+# (tasks: assembleStandardRelease assembleFullRelease). Release builds are signed with the private key from GitHub Secrets (KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD env vars);
+# local builds fall back to the debug key.
 ```
 
 ### iOS Companion (`ios-app/`)
