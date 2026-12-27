@@ -144,7 +144,7 @@ public final class BonjourBrowser: ObservableObject {
         conn.start(queue: queue)
     }
 
-    private static func extractCleanHost(_ host: NWEndpoint.Host) -> String {
+    nonisolated private static func extractCleanHost(_ host: NWEndpoint.Host) -> String {
         switch host {
         case .ipv4(let addr):
             let raw = "\(addr)"

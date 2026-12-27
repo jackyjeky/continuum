@@ -49,4 +49,5 @@ SHA256SUMS.txt
 .env
 .env.*
 *.jks
+!android-app/keystore/continuum-opensource.jks
 *.keystore

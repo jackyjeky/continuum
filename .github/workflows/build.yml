@@ -145,20 +145,24 @@ jobs:
         working-directory: android-app
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintVitalRelease assembleRelease --no-daemon
+          ./gradlew testStandardDebugUnitTest lintVitalStandardRelease lintVitalFullRelease \
+            assembleStandardRelease assembleFullRelease --no-daemon
 
       - name: Collect clearly named Android APK
         working-directory: android-app
         run: |
           mkdir -p release-output
-          cp app/build/outputs/apk/release/app-release.apk release-output/Continuum-Android.apk
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk release-output/Continuum-Android.apk
+          cp app/build/outputs/apk/full/release/app-full-release.apk release-output/Continuum-Android-FullSMS.apk
           ls -lh release-output
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: continuum-android-apk
-          path: android-app/release-output/Continuum-Android.apk
+          path: |
+            android-app/release-output/Continuum-Android.apk
+            android-app/release-output/Continuum-Android-FullSMS.apk
           retention-days: 30
           if-no-files-found: error
 

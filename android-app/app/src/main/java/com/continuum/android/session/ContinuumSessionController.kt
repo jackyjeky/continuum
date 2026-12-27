@@ -705,6 +705,8 @@ class ContinuumSessionController(private val appContext: Context) {
                 val address = msg.address ?: return
                 val body = msg.body ?: return
                 scope.launch(Dispatchers.IO) {
+                    // Standard (Play-Protect-friendly) builds ship without SMS permissions; sendSms
+                    // fails with a clear SecurityException that is relayed to Windows.
                     val result = smsRepository.sendSms(address, body)
                     val wire = if (result.isSuccess) {
                         SmsSendResultWire(

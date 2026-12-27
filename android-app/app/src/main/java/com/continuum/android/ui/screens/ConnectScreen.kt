@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.continuum.android.BuildConfig
 import com.continuum.android.protocol.DiscoveredPC
 import com.continuum.android.service.PermissionHelpers
 import com.continuum.android.session.ConnectionStatus
@@ -327,29 +328,31 @@ fun ConnectScreen(viewModel: ContinuumViewModel) {
                             onAction = { PermissionHelpers.openNotificationListenerSettings(context) }
                         )
                         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
-                        ServiceStatusRow(
-                            icon = Icons.Rounded.Sms,
-                            title = "SMS Inbox & Sender",
-                            subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
-                            ready = caps.sms,
-                            actionLabel = if (caps.sms) "Sync" else "Allow",
-                            onAction = {
-                                if (caps.sms) {
-                                    viewModel.syncSmsThreads()
-                                    viewModel.showBanner("SMS threads synced")
-                                } else {
-                                    smsPermLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.READ_SMS,
-                                            Manifest.permission.SEND_SMS,
-                                            Manifest.permission.RECEIVE_SMS,
-                                            Manifest.permission.READ_CONTACTS
+                        if (BuildConfig.SMS_ENABLED) {
+                            ServiceStatusRow(
+                                icon = Icons.Rounded.Sms,
+                                title = "SMS Inbox & Sender",
+                                subtitle = if (caps.sms) "Ready to read & send texts from Windows" else "Grant SMS & optional Contacts access",
+                                ready = caps.sms,
+                                actionLabel = if (caps.sms) "Sync" else "Allow",
+                                onAction = {
+                                    if (caps.sms) {
+                                        viewModel.syncSmsThreads()
+                                        viewModel.showBanner("SMS threads synced")
+                                    } else {
+                                        smsPermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_SMS,
+                                                Manifest.permission.SEND_SMS,
+                                                Manifest.permission.RECEIVE_SMS,
+                                                Manifest.permission.READ_CONTACTS
+                                            )
                                         )
-                                    )
+                                    }
                                 }
-                            }
-                        )
-                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                            )
+                            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(start = 62.dp))
+                        }
                         ServiceStatusRow(
                             icon = Icons.AutoMirrored.Rounded.ScreenShare,
                             title = "Screen Mirroring",

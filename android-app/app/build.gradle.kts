@@ -19,11 +19,42 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Deterministic signing: CI may override with repository secrets
+    // (CONTINUUM_KEYSTORE_FILE / _PASSWORD / _KEY_ALIAS / _KEY_PASSWORD); otherwise the committed
+    // open-source keystore is used so every release/build shares one stable signature.
+    signingConfigs {
+        create("continuum") {
+            val envFile = System.getenv("CONTINUUM_KEYSTORE_FILE")
+            storeFile = if (!envFile.isNullOrBlank()) file(envFile)
+            else rootProject.file("keystore/continuum-opensource.jks")
+            storePassword = System.getenv("CONTINUUM_KEYSTORE_PASSWORD") ?: "continuum-opensource"
+            keyAlias = System.getenv("CONTINUUM_KEY_ALIAS") ?: "continuum"
+            keyPassword = System.getenv("CONTINUUM_KEY_PASSWORD") ?: "continuum-opensource"
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        // Default: no SMS permissions, installs cleanly past Google Play Protect.
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("boolean", "SMS_ENABLED", "false")
+        }
+        // Advanced: SMS inbox & sender (install via ADB).
+        create("full") {
+            dimension = "edition"
+            versionNameSuffix = "-fullsms"
+            buildConfigField("boolean", "SMS_ENABLED", "true")
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("continuum")
+        }
         release {
             isMinifyEnabled = false
-            // Signed with debug key so CI/local APKs install directly for open-source sideloading.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("continuum")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
