@@ -1,6 +1,6 @@
 [package]
 name = "continuum"
-version = "0.1.0"
+version = "0.1.1"
 description = "Continuum — Open-source, local-first Apple Continuity companion connecting iPhone, Android, and Windows"
 authors = ["Continuum Contributors"]
 license = "MIT"

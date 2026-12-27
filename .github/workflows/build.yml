@@ -45,6 +45,9 @@ jobs:
       - name: Typecheck frontend
         run: npx tsc --noEmit
 
+      - name: Run frontend unit tests
+        run: npm test
+
       - name: Run Rust backend tests
         working-directory: windows-client/src-tauri
         run: cargo test --locked
@@ -167,7 +170,7 @@ jobs:
         working-directory: android-app
         run: |
           chmod +x gradlew
-          ./gradlew testStandardDebugUnitTest lintVitalStandardRelease lintVitalFullRelease \
+          ./gradlew testStandardDebugUnitTest testFullDebugUnitTest lintVitalStandardRelease lintVitalFullRelease \
             assembleStandardRelease assembleFullRelease --no-daemon
 
       - name: Collect clearly named Android APK
